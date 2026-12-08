@@ -730,7 +730,11 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
         )
         BasicTextField(
             b.value,
-            onValueChange = { v -> onCheckChanged(state, index, b, v)?.let { push(it) } },
+            onValueChange = { v ->
+                // After a split/merge every block is rebuilt, but the old field can still deliver the same edit
+                // once more (seen with Gboard: one Enter made two new items). Ignore fields that are gone.
+                if (state.blocks.getOrNull(index) === b) onCheckChanged(state, index, b, v)?.let { push(it) }
+            },
             textStyle = style.copy(
                 textDecoration = if (b.done) TextDecoration.LineThrough else null,
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
