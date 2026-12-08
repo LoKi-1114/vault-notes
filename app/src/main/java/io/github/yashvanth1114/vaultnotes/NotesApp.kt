@@ -22,7 +22,9 @@ class NotesApp : Application() {
         super.onCreate()
         thread(name = "startup-cleanup") {
             Exporter.clearOld(this)
-            File(cacheDir, "camera").deleteRecursively()
+            File(cacheDir, "camera").deleteRecursively() // older versions kept photos here
+            File(cacheDir, "share").deleteRecursively()
+            File(filesDir, "tmp/camera").deleteRecursively()
             runCatching {
                 // The trash keeps notes for 30 days.
                 publicStore.emptyTrash(System.currentTimeMillis() - TRASH_DAYS * 86_400_000L).forEach { publicImages.delete(it) }

@@ -41,10 +41,11 @@ enum class ShareFormat(val label: String, val detail: String, val ext: String, v
     HTML("Web page", "Opens in any browser (.html)", "html", "text/html"),
 }
 
-/** Turns a note into files in `cache/share/` and builds the share intent. Call off the main thread. */
+/** Turns a note into files in `files/tmp/share/` and builds the share intent. Call off the main thread. */
 object Exporter {
 
-    fun shareDir(context: Context) = File(context.cacheDir, "share")
+    // Not cacheDir: Android empties the cache when storage runs low, even while another app is reading the file.
+    fun shareDir(context: Context) = File(context.filesDir, "tmp/share")
 
     /** Old exports are removed when the app starts, so copies don't pile up. */
     fun clearOld(context: Context) {

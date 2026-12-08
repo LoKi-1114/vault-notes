@@ -533,7 +533,7 @@ fun EditorScreen(vm: AppViewModel) {
                                 leadingIcon = { Icon(Icons.Outlined.CameraAlt, null) },
                                 onClick = {
                                     imageMenu = false
-                                    val f = File(File(ctx.cacheDir, "camera").apply { mkdirs() }, "photo-${System.currentTimeMillis()}.jpg")
+                                    val f = File(File(ctx.filesDir, "tmp/camera").apply { mkdirs() }, "photo-${System.currentTimeMillis()}.jpg")
                                     cameraFile = f
                                     vm.externalActivity()
                                     runCatching { takePhoto.launch(FileProvider.getUriForFile(ctx, ctx.packageName + ".share", f)) }
