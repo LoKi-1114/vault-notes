@@ -264,8 +264,11 @@ fun SettingsScreen(vm: AppViewModel) {
         PasswordDialog(
             "Restore backup", "Enter the password of this backup file. Notes that are already here are skipped.",
             "Restore", confirmTwice = false,
-            onDone = { _, pw -> restoreUri = null; vm.importBackup(uri, pw) },
-            onDismiss = { restoreUri = null },
+            error = vm.restoreError,
+            onTyped = { vm.restoreError = null },
+            // Stays open on a wrong password so it can be typed again.
+            onDone = { _, pw -> vm.importBackup(uri, pw) { restoreUri = null } },
+            onDismiss = { restoreUri = null; vm.restoreError = null },
         )
     }
 }

@@ -58,6 +58,8 @@ fun PasswordDialog(
     confirm: String,
     confirmTwice: Boolean,
     askOld: Boolean = false,
+    error: String? = null,
+    onTyped: () -> Unit = {},
     onDone: (old: String, password: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -75,8 +77,8 @@ fun PasswordDialog(
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 if (askOld) PasswordField(old, "Current password", { old = it })
-                PasswordField(pw, if (askOld) "New password" else "Password", { pw = it },
-                    if (tooShort) "At least $MIN_PASSWORD characters" else null)
+                PasswordField(pw, if (askOld) "New password" else "Password", { pw = it; onTyped() },
+                    if (tooShort) "At least $MIN_PASSWORD characters" else error)
                 if (confirmTwice) PasswordField(again, "Type it again", { again = it }, if (mismatch) "Doesn't match" else null)
             }
         },

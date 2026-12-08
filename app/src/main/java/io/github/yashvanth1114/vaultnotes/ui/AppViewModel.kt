@@ -133,6 +133,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var recoveryFor by mutableStateOf<Space?>(null)
     /** Error shown inside the recover dialog. */
     var recoverError by mutableStateOf<String?>(null)
+    /** Shown inside the restore password dialog. */
+    var restoreError by mutableStateOf<String?>(null)
     /** Suggest setting a recovery password (shown after a protected space is first used). */
     var suggestRecovery by mutableStateOf(false)
     var recoverySet by mutableStateOf(Recovery.isSet(keysDir))
@@ -1153,7 +1155,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Add the notes of a backup file. Notes that are already here (same creation time and title) are skipped. */
-    fun importBackup(uri: Uri, password: String) {
+    fun importBackup(uri: Uri, password: String, onOpened: () -> Unit) {
         viewModelScope.launch {
             busy = "Opening the backup…"
             val content = try {
@@ -1162,11 +1164,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     BackupFile.read(bytes, password.toCharArray())
                 }
             } catch (e: WrongPasswordException) {
-                busy = null; say("Wrong backup password"); return@launch
+                busy = null; restoreError = "Wrong password. Check it and try again."; return@launch
             } catch (e: Exception) {
-                busy = null; say("Couldn't open the backup: ${e.message}"); return@launch
+                busy = null; onOpened(); say("Couldn't open the backup: ${e.message}"); return@launch
             }
             busy = null
+            restoreError = null
+            onOpened()
             val lockKey = if (content.notes.any { it.locked }) unlock(Space.LOCKED_NOTES, "Restore locked notes", "Confirm it's you") ?: return@launch else null
             val vKey = if (content.privateNotes.isNotEmpty()) unlock(Space.PRIVATE, "Restore private notes", "Confirm it's you") ?: return@launch else null
             busy = "Restoring…"
