@@ -8,8 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class ThemeMode(val label: String) {
     SYSTEM("Follow system"),
     LIGHT("Light"),
-    DARK("Dark"),
-    BLACK("Pure black (AMOLED)"),
+    /** Dark is pure black (OLED): black backgrounds save battery and look best on the phone's screen. */
+    DARK("Dark (pure black)"),
 }
 
 /** Accent colour sets. WALLPAPER = Material You colours from the wallpaper. */
@@ -42,7 +42,7 @@ class Settings(context: Context) {
     val prefs: StateFlow<Prefs> = state.asStateFlow()
 
     private fun read() = Prefs(
-        theme = enumOr(sp.getString("theme", null), ThemeMode.SYSTEM),
+        theme = enumOr(sp.getString("theme", null)?.let { if (it == "BLACK") "DARK" else it }, ThemeMode.SYSTEM),
         palette = enumOr(sp.getString("palette", null), Palette.WALLPAPER),
         grid = sp.getBoolean("grid", true),
         sort = enumOr(sp.getString("sort", null), SortOrder.EDITED),

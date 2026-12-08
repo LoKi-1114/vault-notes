@@ -395,7 +395,18 @@ private fun NotesGrid(
     val pinned = if (searching) emptyList() else list.filter { it.pinned }
     val others = if (searching) list else list.filter { !it.pinned }
     val q = remember(query) { io.github.yashvanth1114.vaultnotes.data.Search.parse(query) }
+    val gridState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState()
+    // A newly pinned note goes to the top: scroll there so it doesn't vanish above the screen.
+    // Also back to the top when the search changes, so the best match is the first thing seen.
+    val pinnedIds = pinned.map { it.id }.toSet()
+    var lastPinned by remember { mutableStateOf(pinnedIds) }
+    androidx.compose.runtime.LaunchedEffect(pinnedIds) {
+        if ((pinnedIds - lastPinned).isNotEmpty()) gridState.animateScrollToItem(0)
+        lastPinned = pinnedIds
+    }
+    androidx.compose.runtime.LaunchedEffect(query) { if (query.isNotBlank()) gridState.scrollToItem(0) }
     LazyVerticalStaggeredGrid(
+        state = gridState,
         columns = StaggeredGridCells.Fixed(if (grid) 2 else 1),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 160.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -489,7 +500,7 @@ fun TrashScreen(vm: AppViewModel, vault: Boolean) {
         )
     }
     if (confirmEmpty) ConfirmDialog(
-        "Empty trash?", "All ${list.size} notes here will be deleted for good.", "Empty",
+        "Empty trash?", if (list.size == 1) "The note here will be deleted for good." else "All ${list.size} notes here will be deleted for good.", "Empty",
         onConfirm = { vm.emptyTrash(vault) }, onDismiss = { confirmEmpty = false },
     )
     if (confirmDelete) ConfirmDialog(

@@ -86,7 +86,7 @@ fun VaultTheme(mode: ThemeMode, palette: Palette, content: @Composable () -> Uni
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
-        ThemeMode.DARK, ThemeMode.BLACK -> true
+        ThemeMode.DARK -> true
     }
     val ctx = LocalContext.current
     var scheme = if (palette == Palette.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -94,7 +94,7 @@ fun VaultTheme(mode: ThemeMode, palette: Palette, content: @Composable () -> Uni
     } else {
         schemeFromSeed(palette.seed.toInt(), dark)
     }
-    if (mode == ThemeMode.BLACK) scheme = scheme.pureBlack()
+    if (dark) scheme = scheme.pureBlack() // every dark theme is OLED black, also when following the system
 
     val view = LocalView.current
     if (!view.isInEditMode) {

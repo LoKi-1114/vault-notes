@@ -56,6 +56,9 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
+import io.github.yashvanth1114.vaultnotes.data.Links
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.TextFormat
 import androidx.compose.material.icons.outlined.Unarchive
@@ -72,7 +75,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -159,6 +165,8 @@ private class EditorState(note: Note) {
     var focusRequest by mutableStateOf<Long?>(null)
     /** Styles for the next typed characters (follow the cursor; toggled by the format buttons). */
     var typing by mutableStateOf(emptySet<Style>())
+    /** The link the cursor was put on by a tap: shows Open / Copy / Share. */
+    var link by mutableStateOf<Links.Link?>(null)
     private var nextKey = 0L
 
     // undo / redo: states before each burst of typing or structural change
@@ -249,19 +257,63 @@ private fun spanStyle(style: Style, dark: Boolean): SpanStyle = when (style) {
 }
 
 /** Draws a text block's styles (the text field itself only holds plain text). */
-private class SpanTransformation(private val spans: List<Span>, private val dark: Boolean) : VisualTransformation {
+private class SpanTransformation(
+    private val spans: List<Span>,
+    private val dark: Boolean,
+    private val linkColor: Color,
+) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
         val ranges = spans.mapNotNull {
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(it.style, dark), s, e) else null
-        }
-        // Underline + strike on the same characters: combine the decorations.
+        } + linkRanges(text.text, linkColor)
         return TransformedText(AnnotatedString(text.text, spanStyles = ranges), OffsetMapping.Identity)
     }
 
-    override fun equals(other: Any?) = other is SpanTransformation && other.spans == spans && other.dark == dark
-    override fun hashCode() = spans.hashCode() * 31 + dark.hashCode()
+    override fun equals(other: Any?) =
+        other is SpanTransformation && other.spans == spans && other.dark == dark && other.linkColor == linkColor
+    override fun hashCode() = (spans.hashCode() * 31 + dark.hashCode()) * 31 + linkColor.hashCode()
+}
+
+private fun linkRanges(text: String, color: Color) = Links.find(text).map {
+    AnnotatedString.Range(SpanStyle(color = color, textDecoration = TextDecoration.Underline), it.start, it.end)
+}
+
+/** Checklist items: links only. */
+private class LinkTransformation(private val color: Color) : VisualTransformation {
+    override fun filter(text: AnnotatedString) =
+        TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color)), OffsetMapping.Identity)
+
+    override fun equals(other: Any?) = other is LinkTransformation && other.color == color
+    override fun hashCode() = color.hashCode()
+}
+
+/** Bar shown when a link in the note is tapped. */
+@Composable
+private fun LinkBar(link: Links.Link, onOpen: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit, onClose: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        color = scheme.secondaryContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+            Icon(
+                if (link.isEmail) Icons.Outlined.Email else Icons.Outlined.Link, null,
+                tint = scheme.onSecondaryContainer, modifier = Modifier.size(20.dp),
+            )
+            Text(
+                link.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = scheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            )
+            TextButton(onClick = onOpen) { Text("Open") }
+            TextButton(onClick = onCopy) { Text("Copy") }
+            IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share link", tint = scheme.onSecondaryContainer) }
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close", Modifier.size(18.dp), tint = scheme.onSecondaryContainer) }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -412,6 +464,32 @@ fun EditorScreen(vm: AppViewModel) {
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                state.link?.let { l ->
+                    LinkBar(
+                        l,
+                        onOpen = {
+                            vm.externalActivity()
+                            val ok = runCatching {
+                                ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.target)))
+                            }.isSuccess
+                            if (!ok) android.widget.Toast.makeText(ctx, "No app here can open this link", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        onCopy = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(if (l.isEmail) "E-mail address" else "Link", l.text))
+                            // Android 13+ shows its own "copied" message.
+                            if (Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, "Link copied", android.widget.Toast.LENGTH_SHORT).show()
+                            state.link = null
+                        },
+                        onShare = {
+                            vm.externalActivity()
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(android.content.Intent.EXTRA_TEXT, l.text)
+                            ctx.startActivity(android.content.Intent.createChooser(send, null))
+                        },
+                        onClose = { state.link = null },
+                    )
+                }
                 if (formatBar) {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
@@ -512,7 +590,7 @@ fun EditorScreen(vm: AppViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(titleFocus)
-                        .onFocusChanged { if (it.isFocused) state.focused = -1 },
+                        .onFocusChanged { if (it.isFocused) { state.focused = -1; state.link = null } },
                 )
             }
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -688,7 +766,7 @@ private fun TextBlock(
             b.value,
             onValueChange = { v -> if (onTextChanged(state, b, v)) push(false) },
             textStyle = style,
-            visualTransformation = SpanTransformation(b.spans, dark),
+            visualTransformation = SpanTransformation(b.spans, dark, MaterialTheme.colorScheme.primary),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -698,6 +776,7 @@ private fun TextBlock(
                     if (it.isFocused) {
                         state.focused = index
                         state.typing = SpanOps.stylesAt(b.spans, b.value.selection.start)
+                        state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.value.text, s.start) }
                     }
                 },
         )
@@ -708,10 +787,15 @@ private fun TextBlock(
 private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Boolean {
     val old = b.value
     if (v.text == old.text) {
-        if (v.selection != old.selection && v.selection.collapsed) state.typing = SpanOps.stylesAt(b.spans, v.selection.start)
+        if (v.selection != old.selection) {
+            // Only the cursor moved (a tap): on a link, offer Open / Copy / Share.
+            state.link = if (v.selection.collapsed) Links.at(v.text, v.selection.start) else null
+            if (v.selection.collapsed) state.typing = SpanOps.stylesAt(b.spans, v.selection.start)
+        }
         b.value = v
         return false
     }
+    state.link = null
     var nv = v
     // Enter on a "• " / "1. " line continues (or ends) the list.
     if (v.text.length == old.text.length + 1 && v.selection.collapsed && v.selection.start > 0 && v.text[v.selection.start - 1] == '\n') {
@@ -744,6 +828,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 textDecoration = if (b.done) TextDecoration.LineThrough else null,
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
+            visualTransformation = LinkTransformation(scheme.primary),
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -752,7 +837,10 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 .focusRequester(b.focus)
                 .onFocusChanged {
                     focused = it.isFocused
-                    if (it.isFocused) state.focused = index
+                    if (it.isFocused) {
+                        state.focused = index
+                        state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.text, (s.start - 1).coerceAtLeast(0)) }
+                    }
                 },
         )
         IconButton(
@@ -783,6 +871,7 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     }
     // Keep the cursor after the invisible marker.
     val sel = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1))
+    state.link = if (v.text == old.text && sel.collapsed) Links.at(text, sel.start - 1) else null
     b.value = v.copy(selection = sel)
     return if (v.text != old.text) false else null
 }

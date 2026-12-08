@@ -70,7 +70,7 @@ fun AppRoot(vm: AppViewModel) {
                 text = {
                     Text(
                         "Android erased the key that protects your ${space.label} (this happens when the phone's screen lock " +
-                            "is removed), and no recovery password was set for them. They can't be decrypted any more, by anyone.\n\n" +
+                            "is removed), and they can't be opened without the recovery password. Without it they can't be decrypted any more, by anyone.\n\n" +
                             "If you have a backup file, you can restore them from it (Settings → Restore). " +
                             "Erase the unreadable ones so you can use ${space.label} again?",
                     )
