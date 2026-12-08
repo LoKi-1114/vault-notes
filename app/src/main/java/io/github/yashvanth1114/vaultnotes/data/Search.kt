@@ -30,6 +30,21 @@ object Search {
             Folded(sb.toString(), s.copyOf(sb.length), e.copyOf(sb.length))
         }
 
+        /** Only the first consonant of each Korean syllable; everything else is a space (for 초성 search). */
+        val initials: Folded by lazy {
+            val sb = StringBuilder()
+            val s = IntArray(text.length); val e = IntArray(text.length)
+            for (i in text.indices) {
+                val c = text[i]
+                val keep = isChoseong(c) && i + 1 < text.length && text[i + 1].code in 0x1161..0x1175
+                if (keep) { s[sb.length] = start[i]; e[sb.length] = end[i]; sb.append(c) }
+                else if (c.code !in 0x1161..0x11FF && sb.isNotEmpty() && sb[sb.length - 1] != ' ') {
+                    s[sb.length] = start[i]; e[sb.length] = end[i]; sb.append(' ')
+                }
+            }
+            Folded(sb.toString(), s.copyOf(sb.length), e.copyOf(sb.length))
+        }
+
         /** Words with their folded start index. */
         val words: List<Pair<Int, String>> by lazy {
             buildList {
@@ -50,6 +65,8 @@ object Search {
         val raw: String,
         val words: List<String>,
         val phrases: List<String>,
+        /** Other spelling of a word still being typed (Korean: 불싳 on the way to 불시착 → also try 불시ᄎ). */
+        val alt: Map<String, String> = emptyMap(),
     ) {
         val isEmpty get() = words.isEmpty() && phrases.isEmpty() && raw.isEmpty()
 
@@ -77,7 +94,27 @@ object Search {
             rest.append(c); i++
         }
         val words = fold(rest.toString()).text.split(' ').filter { it.isNotEmpty() }.distinct()
-        return Query(raw, words, phrases)
+        val last = words.lastOrNull()
+        val alt = if (last != null && !raw.endsWith(" ")) koreanAlt(last)?.let { mapOf(last to it) } ?: emptyMap() else emptyMap()
+        return Query(raw, words, phrases, alt)
+    }
+
+    /** Final consonant jamo → (part that stays final, part that may start the next syllable). */
+    private val finalSplit: Map<Char, Pair<Char?, Char>> = run {
+        val t = intArrayOf(
+            0x11A8, 0, 0x1100, 0x11A9, 0, 0x1101, 0x11AA, 0x11A8, 0x1109, 0x11AB, 0, 0x1102, 0x11AC, 0x11AB, 0x110C,
+            0x11AD, 0x11AB, 0x1112, 0x11AE, 0, 0x1103, 0x11AF, 0, 0x1105, 0x11B0, 0x11AF, 0x1100, 0x11B1, 0x11AF, 0x1106,
+            0x11B2, 0x11AF, 0x1107, 0x11B3, 0x11AF, 0x1109, 0x11B4, 0x11AF, 0x1110, 0x11B5, 0x11AF, 0x1111,
+            0x11B6, 0x11AF, 0x1112, 0x11B7, 0, 0x1106, 0x11B8, 0, 0x1107, 0x11B9, 0x11B8, 0x1109, 0x11BA, 0, 0x1109,
+            0x11BB, 0, 0x110A, 0x11BC, 0, 0x110B, 0x11BD, 0, 0x110C, 0x11BE, 0, 0x110E, 0x11BF, 0, 0x110F,
+            0x11C0, 0, 0x1110, 0x11C1, 0, 0x1111, 0x11C2, 0, 0x1112,
+        )
+        (t.indices step 3).associate { i -> t[i].toChar() to ((if (t[i + 1] == 0) null else t[i + 1].toChar()) to t[i + 2].toChar()) }
+    }
+
+    private fun koreanAlt(w: String): String? {
+        val (keep, lead) = finalSplit[w.lastOrNull() ?: return null] ?: return null
+        return w.dropLast(1) + (keep?.toString() ?: "") + lead
     }
 
     // ------------------------------------------------------------------ folding
@@ -99,6 +136,45 @@ object Search {
         'ı' to "i", 'ŀ' to "l", '‐' to " ",
     )
 
+    /**
+     * One letter, folded. NFKD makes full-width ＡＢＣ/１２３ plain, half-width ｶﾅ full, splits Korean syllables
+     * into jamo (so "한구", typed on the way to "한국", already matches) and turns ㄱ-style jamo into the same
+     * jamo. Katakana becomes hiragana, so カワイイ and かわいい find each other.
+     */
+    private fun foldLetter(cp: Int): String {
+        val lower = String(Character.toChars(cp)).lowercase(Locale.ROOT)
+        if (lower.length == 1) special[lower[0]]?.let { return it }
+        val strip = stripsMarks(cp)
+        val sb = StringBuilder(4)
+        for (c in Normalizer.normalize(lower, Normalizer.Form.NFKD)) {
+            val t = Character.getType(c)
+            val mark = t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
+                t == Character.ENCLOSING_MARK.toInt()
+            when {
+                mark && strip -> Unit
+                mark || Character.isLetterOrDigit(c) -> sb.append(if (c.code in 0x30A1..0x30F6) (c.code - 0x60).toChar() else c)
+            }
+        }
+        return if (sb.isEmpty()) lower else sb.toString().lowercase(Locale.ROOT)
+    }
+
+    /** Leading consonant of a Korean syllable (ᄀ..ᄒ). */
+    private fun isChoseong(c: Char) = c.code in 0x1100..0x1112
+
+    /** A query word of only Korean initial consonants, like "ㅎㄱ" for 한국 (초성 search). */
+    private fun choseongOnly(w: String) = w.length >= 2 && w.all(::isChoseong)
+
+    /**
+     * Scripts written without spaces or where one character is a whole syllable/word (Thai, Lao, Khmer, Myanmar,
+     * Korean, Chinese, Japanese): no typo guessing there, one wrong character is a different word.
+     */
+    private fun allowsTypos(w: String) = w.none { ch ->
+        val c = ch.code
+        c in 0x0E00..0x0EFF || c in 0x1000..0x109F || c in 0x1100..0x11FF || c in 0x1780..0x17FF ||
+            c in 0x2E80..0xA4CF || c in 0xA960..0xA97F || c in 0xAC00..0xD7FF || c in 0xD800..0xDFFF ||
+            c in 0xF900..0xFAFF || c in 0xFF00..0xFFEF
+    }
+
     fun fold(s: String): Folded {
         val out = StringBuilder(s.length)
         val st = IntArray(s.length * 3 + 2); val en = IntArray(s.length * 3 + 2)
@@ -119,16 +195,10 @@ object Search {
                 type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt() -> {
                     if (!stripsMarks(lastBase)) for (ch in Character.toChars(cp)) put(ch, a, b)
                 }
+                cp == 0x309B || cp == 0x309C -> put((cp - 2).toChar(), a, b) // spacing (han)dakuten → combining
                 Character.isLetterOrDigit(cp) || type == Character.COMBINING_SPACING_MARK.toInt() -> {
                     lastBase = cp
-                    val lower = String(Character.toChars(cp)).lowercase(Locale.ROOT)
-                    val mapped = if (lower.length == 1) special[lower[0]] else null
-                    val text = mapped ?: if (stripsMarks(cp)) {
-                        Normalizer.normalize(lower, Normalizer.Form.NFD).filter {
-                            Character.getType(it) != Character.NON_SPACING_MARK.toInt()
-                        }
-                    } else lower
-                    for (ch in text) put(ch, a, b)
+                    for (ch in foldLetter(cp)) put(ch, a, b)
                 }
                 isEmojiLike(cp) -> {
                     lastBase = cp
@@ -165,6 +235,8 @@ object Search {
         var level = Level.EXACT
         for (w in q.words) {
             if (exact(t, w) || exact(b, w)) continue
+            val a = q.alt[w]
+            if (a != null && (exact(t, a) || exact(b, a))) continue
             if (typo(t, w) || typo(b, w)) level = Level.TYPO else return Level.NONE
         }
         return level
@@ -174,12 +246,15 @@ object Search {
     fun rank(q: Query, h: Haystack): Int = when (level(q, h)) {
         Level.NONE -> 0
         Level.TYPO -> 1
-        Level.EXACT -> if (!q.literal && q.words.isNotEmpty() && q.words.all { exact(h.foldedTitle, it) }) 3 else 2
+        Level.EXACT -> if (!q.literal && q.words.isNotEmpty() &&
+            q.words.all { exact(h.foldedTitle, it) || q.alt[it]?.let { a -> exact(h.foldedTitle, a) } == true }
+        ) 3 else 2
     }
 
     private fun containsPhrase(f: Folded, p: String) = f.text.contains(p) || f.compact.text.contains(p.replace(" ", ""))
 
-    private fun exact(f: Folded, w: String) = f.text.contains(w) || f.compact.text.contains(w)
+    private fun exact(f: Folded, w: String) =
+        f.text.contains(w) || f.compact.text.contains(w) || (choseongOnly(w) && f.initials.text.contains(w))
 
     private fun allowed(len: Int) = when {
         len < 4 -> 0
@@ -191,7 +266,7 @@ object Search {
 
     /** Folded ranges of words that [w] is a typo of (or a typo of the start of, while still typing). */
     private fun typoHits(f: Folded, w: String): List<IntRange> {
-        val max = allowed(w.length)
+        val max = if (allowsTypos(w)) allowed(w.length) else 0
         if (max == 0) return emptyList()
         val hits = ArrayList<IntRange>()
         for ((at, word) in f.words) {
@@ -256,6 +331,9 @@ object Search {
         for (w in q.words) {
             if (addAll(f, w)) continue
             if (addAll(f.compact, w)) continue
+            if (choseongOnly(w) && addAll(f.initials, w)) continue
+            val a = q.alt[w]
+            if (a != null && (addAll(f, a) || addAll(f.compact, a))) continue
             for (r in typoHits(f, w)) found += f.original(r.first, r.last + 1)
         }
         return merge(found)

@@ -67,7 +67,11 @@ fun List<Note>.sortedFor(order: SortOrder): List<Note> {
     val byOrder = when (order) {
         SortOrder.EDITED -> sortedByDescending { it.updated }
         SortOrder.CREATED -> sortedByDescending { it.created }
-        SortOrder.TITLE -> sortedBy { it.title.ifBlank { it.plainText }.lowercase() }
+        // Collator: proper alphabetical order for every language (가나다, あいう, Thai, accents...).
+        SortOrder.TITLE -> java.text.Collator.getInstance().let { col ->
+            col.strength = java.text.Collator.SECONDARY
+            sortedWith(compareBy(col) { it.title.ifBlank { it.plainText }.trim() })
+        }
     }
     return byOrder.sortedByDescending { it.pinned } // stable: pinned first, order kept inside groups
 }
