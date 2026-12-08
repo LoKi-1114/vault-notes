@@ -68,6 +68,7 @@ fun SettingsScreen(vm: AppViewModel) {
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { backupUri = it }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreUri = it }
+    val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importFiles(it) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -174,6 +175,21 @@ fun SettingsScreen(vm: AppViewModel) {
                 }) { Text("Back up now") }
                 OutlinedButton(onClick = { vm.externalActivity(); openBackup.launch(arrayOf("*/*")) }) { Text("Restore") }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Import from another notes app")
+                    Text(
+                        "In the other app, share a note (as text, .txt or picture) and pick Vault Notes. " +
+                            "Or pick saved .txt files or pictures here: each becomes a note. Emoji are kept.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = { vm.externalActivity(); importFiles.launch(arrayOf("text/*", "image/*", "application/octet-stream")) },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) { Text("Import files") }
 
             Section("Privacy")
             Row(

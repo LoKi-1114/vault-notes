@@ -3,6 +3,8 @@ package io.github.yashvanth1114.vaultnotes.ui
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import io.github.yashvanth1114.vaultnotes.share.TextImport
+import android.provider.OpenableColumns
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -187,6 +189,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val action = intent?.action ?: return
         val id = intent.getLongExtra(Reminders.EXTRA_ID, -1)
         val vault = intent.getBooleanExtra(Reminders.EXTRA_VAULT, false)
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            receiveShare(intent)
+            intent.action = null
+            return
+        }
         if (action != NotesWidget.ACTION_NEW && action != NotesWidget.ACTION_NEW_CHECKLIST && action != Reminders.ACTION_OPEN) return
         if (editor != null) closeEditor()
         when (action) {
@@ -205,6 +212,102 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         intent.action = null
+    }
+
+    // ================================================================ import (share to Vault Notes, .txt files)
+
+    private class Incoming(val note: Note?, val failed: Boolean = false)
+
+    /** Something shared to the app (text, .txt files, pictures): each becomes a normal note. */
+    private fun receiveShare(intent: Intent) {
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        if (editor != null) closeEditor()
+        if (vaultOpen) lockVault()
+        stack.removeAll { it != Screen.Home }
+        if (uris.isEmpty()) {
+            if (text.isNullOrBlank()) { say("Nothing to import"); return }
+            // One shared note: open it so it can be checked; it is saved like any new note.
+            val note = TextImport.toNote(text, subject).copy(folder = folder)
+            editor = EditorSession(false, note, null)
+            push(Screen.Editor)
+            return
+        }
+        importUris(uris, subject, sharedText = text, openSingle = true)
+    }
+
+    /** Settings → import .txt files (or pictures) picked in the file chooser. */
+    fun importFiles(uris: List<Uri>) {
+        if (uris.isNotEmpty()) importUris(uris, null, null, openSingle = false)
+    }
+
+    private fun importUris(uris: List<Uri>, subject: String?, sharedText: String?, openSingle: Boolean) {
+        viewModelScope.launch {
+            busy = if (uris.size > 1) "Importing ${uris.size} notes…" else "Importing…"
+            val results = withContext(Dispatchers.IO) { uris.map { readIncoming(it, if (uris.size == 1) subject else null, sharedText) } }
+            busy = null
+            val notes = results.mapNotNull { it.note }
+            val failed = results.count { it.failed }
+            if (notes.size == 1 && openSingle && failed == 0) {
+                editor = EditorSession(false, notes[0].copy(folder = folder), null)
+                push(Screen.Editor)
+                return@launch
+            }
+            withContext(Dispatchers.IO) { notes.forEach { publicStore.save(it.copy(folder = folder)) } }
+            refresh()
+            say(
+                when {
+                    notes.isEmpty() -> "Couldn't read ${if (failed == 1) "that file" else "those files"}"
+                    failed > 0 -> "Imported ${notes.size} notes, $failed couldn't be read"
+                    else -> if (notes.size == 1) "Imported 1 note" else "Imported ${notes.size} notes"
+                },
+            )
+        }
+    }
+
+    private fun readIncoming(uri: Uri, subject: String?, sharedText: String?): Incoming = try {
+        val cr = app.contentResolver
+        val name = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+        val type = cr.getType(uri).orEmpty()
+        val isImage = type.startsWith("image/") ||
+            name?.substringAfterLast('.', "")?.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp")
+        if (isImage) {
+            val src = ImageDecoder.createSource(cr, uri)
+            val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                val w = info.size.width; val h = info.size.height
+                val scale = minOf(1f, 2000f / maxOf(w, h))
+                decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val bytes = ByteArrayOutputStream().use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 90, out); out.toByteArray() }
+            val id = app.publicImages.save(bytes, null)
+            val img = Block.Image(id, bmp.width, bmp.height)
+            bmp.recycle()
+            val caption = sharedText?.takeIf { it.isNotBlank() }
+            val base = if (caption != null) TextImport.toNote(caption, subject) else Note(title = subject.orEmpty())
+            Incoming(base.copy(blocks = listOf(img) + base.blocks, imageIds = listOf(id)))
+        } else {
+            val bytes = cr.openInputStream(uri)?.use { s ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = s.read(buf); if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > 5 * 1024 * 1024) error("too big")
+                }
+                out.toByteArray()
+            } ?: error("can't open")
+            val text = TextImport.decode(bytes)
+            if (text.any { it == Char(0) }) error("not a text file")
+            Incoming(TextImport.toNote(text, subject, TextImport.titleFromFileName(name)))
+        }
+    } catch (e: Exception) {
+        Incoming(null, failed = true)
     }
 
     // ================================================================ lists
