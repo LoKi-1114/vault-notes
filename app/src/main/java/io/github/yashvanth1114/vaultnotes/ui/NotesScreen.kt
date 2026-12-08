@@ -306,6 +306,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                     },
                     onLongClick = { n -> selection = selection + n.id },
                     thumb = { n -> vm.thumbnail(vault, n) },
+                    query = query,
                 )
             }
         }
@@ -387,9 +388,13 @@ private fun NotesGrid(
     onClick: (Note) -> Unit,
     onLongClick: (Note) -> Unit,
     thumb: (suspend (Note) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
+    query: String = "",
 ) {
-    val pinned = list.filter { it.pinned }
-    val others = list.filter { !it.pinned }
+    // While searching the list is ranked (best match first), so it is not split into pinned / others.
+    val searching = query.isNotBlank()
+    val pinned = if (searching) emptyList() else list.filter { it.pinned }
+    val others = if (searching) list else list.filter { !it.pinned }
+    val q = remember(query) { io.github.yashvanth1114.vaultnotes.data.Search.parse(query) }
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(if (grid) 2 else 1),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 160.dp),
@@ -404,9 +409,9 @@ private fun NotesGrid(
             )
         }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Pinned")
-        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }) }
+        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Others")
-        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }) }
+        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
     }
 }
 

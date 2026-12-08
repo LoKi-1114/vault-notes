@@ -1,6 +1,10 @@
 package io.github.yashvanth1114.vaultnotes.ui
 
 import android.content.Context
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import io.github.yashvanth1114.vaultnotes.data.Search
 import android.text.format.DateUtils
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -99,6 +103,7 @@ fun NoteCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     thumb: (suspend () -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
+    query: Search.Query? = null,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(18.dp)
@@ -129,8 +134,9 @@ fun NoteCard(
         if (note.locked && note.title.isBlank()) {
             // Title hidden (Settings → hide titles of locked notes).
         } else if (note.title.isNotBlank()) {
+            val title = note.title.trim()
             Text(
-                note.title.trim(),
+                if (query == null || query.isEmpty) AnnotatedString(title) else highlighted(title, Search.highlights(query, title)),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -144,7 +150,18 @@ fun NoteCard(
                 Text("Locked note", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
         } else {
-            NotePreview(note)
+            val snip = remember(note.id, note.updated, query) {
+                if (query == null || query.isEmpty) null else Search.snippet(query, note.plainText)
+            }
+            if (snip != null) {
+                Text(
+                    highlighted(snip.first, snip.second),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurface.copy(alpha = .85f),
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else NotePreview(note)
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -164,6 +181,20 @@ fun NoteCard(
             }
             if (note.pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(14.dp), tint = scheme.primary)
         }
+    }
+}
+
+/** [text] with [ranges] marked like a highlighter pen. */
+@Composable
+private fun highlighted(text: String, ranges: List<IntRange>): AnnotatedString {
+    val mark = SpanStyle(
+        background = MaterialTheme.colorScheme.tertiaryContainer,
+        color = MaterialTheme.colorScheme.onTertiaryContainer,
+        fontWeight = FontWeight.SemiBold,
+    )
+    return buildAnnotatedString {
+        append(text)
+        for (r in ranges) if (r.first >= 0 && r.last < text.length) addStyle(mark, r.first, r.last + 1)
     }
 }
 

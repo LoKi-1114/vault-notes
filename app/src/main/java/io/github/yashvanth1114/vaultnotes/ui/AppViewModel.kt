@@ -17,6 +17,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.yashvanth1114.vaultnotes.NotesApp
+import io.github.yashvanth1114.vaultnotes.data.SearchCache
+import io.github.yashvanth1114.vaultnotes.data.searchFor
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.ImageStore
 import io.github.yashvanth1114.vaultnotes.data.Note
@@ -107,8 +109,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var vaultFolderList by mutableStateOf<List<String>>(emptyList())
 
     val vaultNotes: List<Note>
-        get() = vaultAll.filter { it.deleted == null && it.matches(vaultQuery) && (vaultFolder == null || it.folder == vaultFolder) }
-            .sortedFor(prefs.value.sort)
+        get() = vaultAll.filter { it.deleted == null && (vaultFolder == null || it.folder == vaultFolder) }
+            .sortedFor(prefs.value.sort).searchFor(vaultQuery, vaultSearchCache)
+    private val vaultSearchCache = SearchCache()
+    private val publicSearchCache = SearchCache()
     val vaultTrash: List<Note>
         get() = vaultAll.filter { it.deleted != null }.sortedByDescending { it.deleted }
     val vaultFolders: List<String>
@@ -211,7 +215,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val f = folder
         val sort = prefs.value.sort
         refreshJob = viewModelScope.launch {
-            val (n, fs) = withContext(Dispatchers.IO) { publicStore.list(false, q, f).sortedFor(sort) to publicStore.folders() }
+            val (n, fs) = withContext(Dispatchers.IO) { publicStore.list(false, "", f).sortedFor(sort).searchFor(q, publicSearchCache) to publicStore.folders() }
             notes = n
             folders = fs
             loaded = true
@@ -571,6 +575,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         vaultKey = null
         vaultOpen = false
         vaultAll = emptyList()
+        vaultSearchCache.clear()
         vaultFolderList = emptyList()
         vaultQuery = ""
         vaultFolder = null

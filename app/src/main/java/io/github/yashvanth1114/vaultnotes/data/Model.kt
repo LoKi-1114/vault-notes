@@ -72,9 +72,8 @@ fun List<Note>.sortedFor(order: SortOrder): List<Note> {
     return byOrder.sortedByDescending { it.pinned } // stable: pinned first, order kept inside groups
 }
 
-/** Search used for private notes (which are only ever decrypted in memory). */
+/** True if this note matches [query] (see [Search]). */
 fun Note.matches(query: String): Boolean {
-    val q = query.trim()
-    if (q.isEmpty()) return true
-    return title.contains(q, ignoreCase = true) || blocks.any { it.text.contains(q, ignoreCase = true) }
+    val q = Search.parse(query)
+    return q.isEmpty || Search.level(q, Search.haystack(this)) != Search.Level.NONE
 }
