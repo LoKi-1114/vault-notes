@@ -267,8 +267,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val act = activity.get() ?: return null
         val auth = Authenticator(act)
         auth.unavailableReason()?.let { reason ->
-            // No screen lock at all: if a key was set up before, it is gone; recovery needs a new screen lock first.
-            say(reason)
+            // No screen lock at all: if a key was set up before, Android erased it. Recovery needs a new screen lock first.
+            if (Crypto.hasKey(app, space)) {
+                say(
+                    "Your phone has no screen lock now. Set one in the phone's Settings, then try again" +
+                        if (Recovery.hasRecord(keysDir, space)) ": your recovery password will unlock your ${space.label}." else ".",
+                )
+            } else say(reason)
             return null
         }
         val pending = try {

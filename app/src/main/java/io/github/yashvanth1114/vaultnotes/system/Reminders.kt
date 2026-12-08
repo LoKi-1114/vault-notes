@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.github.yashvanth1114.vaultnotes.MainActivity
@@ -35,12 +36,14 @@ object Reminders {
             flags or PendingIntent.FLAG_IMMUTABLE,
         )
 
-    fun canBeExact(ctx: Context) = ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+    /** Exact alarms need a special permission from Android 12 on (always allowed before). */
+    fun canBeExact(ctx: Context) =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
     fun schedule(ctx: Context, vault: Boolean, id: Long, time: Long) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val pi = alarmIntent(ctx, vault, id, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
-        if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, pi)
+        if (canBeExact(ctx)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, pi)
         else am.setWindow(AlarmManager.RTC_WAKEUP, time, 5 * 60_000L, pi)
     }
 
@@ -129,6 +132,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val pending = goAsync()
         thread {
             try {
