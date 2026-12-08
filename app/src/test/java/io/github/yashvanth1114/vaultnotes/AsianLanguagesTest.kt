@@ -93,3 +93,29 @@ class AsianLanguagesTest {
         assertEquals(en, TextImport.decode(en.toByteArray(charset("windows-1252"))))
     }
 }
+
+class ShortChineseTest {
+    private fun lenientThai(b: ByteArray): String = charset("x-windows-874").newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
+        .decode(java.nio.ByteBuffer.wrap(b)).toString().replace('�', 'ก')
+
+    /** Seen on the emulator: Android's Thai decoder accepts bytes the PC's rejects, so Thai must lose on score. */
+    @Test fun chineseBeatsLenientThai() {
+        for (zh in listOf("我的笔记\n今天去超市买了牛奶和面包。\n", "购物清单\n苹果、牛奶\n", "中文笔记")) {
+            for (cs in listOf("GBK", "GB18030")) {
+                val bytes = zh.toByteArray(charset(cs))
+                val good = TextImport.plausibility(zh)
+                val thai = TextImport.plausibility(lenientThai(bytes))
+                assertTrue("$zh as $cs: $good vs thai $thai", good > thai)
+            }
+        }
+        val ko = "드라마 목록\n사랑의 불시착"
+        assertTrue(TextImport.plausibility(ko) > TextImport.plausibility(lenientThai(ko.toByteArray(charset("x-windows-949")))))
+    }
+
+    @Test fun shortGbk() {
+        val zh = "我的笔记\n今天去超市买了牛奶和面包。\n"
+        assertEquals(zh, TextImport.decode(zh.toByteArray(charset("GBK"))))
+    }
+}

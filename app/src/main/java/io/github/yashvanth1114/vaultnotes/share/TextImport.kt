@@ -62,8 +62,12 @@ object TextImport {
             "최추출충치친카커코크키타터토통트파판편평포표품프피하학한할함합항해했행향허현형호화확환활회후히드라마봤어요"
         ).toSet()
 
-    /** How much [t] looks like real text. Wrong guesses give rare characters, boxes and odd symbols. */
-    private fun plausibility(t: String): Int {
+    /**
+     * How much [t] looks like real text, per byte of the file (so a 1-byte-per-letter guess like Thai doesn't win
+     * just by having twice as many letters as a 2-byte Chinese/Korean/Japanese reading). Wrong guesses give rare
+     * characters, boxes and odd symbols.
+     */
+    internal fun plausibility(t: String): Int {
         var score = 0
         var prev = ' '
         for (ch in t) {
@@ -71,28 +75,29 @@ object TextImport {
             val p = prev
             prev = ch
             score += when {
-                c in 0x0E01..0x0E5B -> thai(c, p.code)
-                ch == '\n' || ch == '\r' || ch == '\t' || c in 0x20..0x7E -> 1
-                c < 0x20 || c == 0xFFFD || c in 0xE000..0xF8FF || c in 0x80..0x9F -> -10
-                c in 0x3040..0x30FF -> 3                                   // kana
-                c in 0xAC00..0xD7A3 -> if (ch in commonHangul) 3 else 1    // Korean
-                c in 0x4E00..0x9FFF -> if (ch in commonHanzi) 3 else 1     // Chinese characters
-                c in 0x3000..0x303F || c in 0xFF01..0xFF5E -> 1            // CJK punctuation, full-width
-                Character.isLetter(ch) -> 1
-                else -> -1
+                c in 0x0E01..0x0E5B -> thai(c, p.code)                       // 1 byte each
+                ch == '\n' || ch == '\r' || ch == '\t' || c in 0x20..0x7E -> 5
+                c < 0x20 || c == 0xFFFD || c in 0xE000..0xF8FF || c in 0x80..0x9F -> -50
+                c in 0x3040..0x30FF -> 12                                   // kana (2 bytes)
+                c in 0xAC00..0xD7A3 -> if (ch in commonHangul) 13 else 5    // Korean (2 bytes)
+                c in 0x4E00..0x9FFF -> if (ch in commonHanzi) 13 else 5     // Chinese characters (2 bytes)
+                c in 0x3000..0x303F || c in 0xFF01..0xFF5E -> 8             // CJK punctuation, full-width
+                Character.isLetter(ch) -> 5
+                else -> -5
             }
         }
         return score
     }
 
-    /** Thai: marks must sit on a letter, Thai digits and old signs are rare (a wrong guess is full of them). */
+    /** Thai: marks must sit on a letter; digits and old or rare letters are unusual (a wrong guess is full of them). */
     private fun thai(c: Int, prev: Int): Int {
         val mark = c == 0x0E31 || c in 0x0E34..0x0E3A || c in 0x0E47..0x0E4E
-        val rare = c == 0x0E2F || c == 0x0E3A || c == 0x0E45 || c in 0x0E4E..0x0E5B || c == 0x0E3F
+        val rare = c == 0x0E2F || c == 0x0E3A || c == 0x0E45 || c in 0x0E4E..0x0E5B || c == 0x0E3F ||
+            c == 0x0E03 || c == 0x0E05 || c == 0x0E24 || c == 0x0E26 || c == 0x0E0C || c == 0x0E11 || c == 0x0E2C
         return when {
-            rare -> -3
-            mark && prev !in 0x0E01..0x0E30 && !(prev == 0x0E31 || prev in 0x0E34..0x0E39) -> -3
-            else -> 2
+            rare -> -15
+            mark && prev !in 0x0E01..0x0E30 && !(prev == 0x0E31 || prev in 0x0E34..0x0E39) -> -15
+            else -> 5
         }
     }
 
