@@ -1,0 +1,41 @@
+package io.github.yashvanth1114.vaultnotes
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.runtime.snapshotFlow
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import io.github.yashvanth1114.vaultnotes.ui.AppRoot
+import io.github.yashvanth1114.vaultnotes.ui.AppViewModel
+import kotlinx.coroutines.launch
+
+/** A FragmentActivity because the fingerprint prompt (androidx.biometric) needs one. */
+class MainActivity : FragmentActivity() {
+    private val vm: AppViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        vm.attach(this)
+        setContent { AppRoot(vm) }
+        lifecycleScope.launch {
+            snapshotFlow { vm.secure }.collect { secure ->
+                if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.onForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) vm.onBackground()
+    }
+}

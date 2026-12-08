@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A note page with a folded corner and a small padlock. 108dp canvas, safe zone 66dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- page -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M36,30h28l10,10v38a3,3 0 0 1 -3,3h-35a3,3 0 0 1 -3,-3v-45a3,3 0 0 1 3,-3z" />
+    <path android:fillColor="#FFC9D6EA" android:pathData="M64,30v8a2,2 0 0 0 2,2h8z" />
+    <!-- lines -->
+    <path android:fillColor="#FF2B4C7E" android:pathData="M40,46h22v3h-22z" />
+    <path android:fillColor="#FF2B4C7E" android:pathData="M40,53h28v3h-28z" />
+    <path android:fillColor="#FF2B4C7E" android:pathData="M40,60h14v3h-14z" />
+    <!-- padlock -->
+    <path android:fillColor="#FFFFB300"
+        android:pathData="M60,67a2,2 0 0 1 2,-2h12a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-12a2,2 0 0 1 -2,-2z" />
+    <path android:strokeColor="#FFFFB300" android:strokeWidth="2.5" android:fillColor="#00000000"
+        android:pathData="M63.5,65v-3a4.5,4.5 0 0 1 9,0v3" />
+    <path android:fillColor="#FF2B4C7E" android:pathData="M66.8,70.5h2.4v4.5h-2.4z" />
+</vector>
