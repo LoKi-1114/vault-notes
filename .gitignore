@@ -18,6 +18,4 @@ keystore.properties
 .vscode/
 .DS_Store
 
-# Local-only notes for Claude Code sessions
-CLAUDE.md
 

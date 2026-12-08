@@ -1,0 +1,152 @@
+# Vault Notes — project notes
+
+Private Android notes app, modelled on how vivo Notes works (own design, not a copy). Started 2026-12-08.
+Owner wants: notes locked individually with fingerprint/screen lock; a separate private folder that opens only
+with its own fingerprint and stays out of file managers; normal and private notes saved separately; search in
+normal notes + separate search in private notes; several themes; share as PDF / image / txt / etc.
+
+## Toolchain (same as Orbit Office)
+- Kotlin + Jetpack Compose, single `:app` module. Gradle 9.7.1 + AGP 9.5.3 (built-in Kotlin 2.3.20, only the
+  compose compiler plugin applied), Compose BOM 2025.06.01, compileSdk 36, **minSdk 30** (Keystore keys that
+  accept fingerprint OR device PIN with a CryptoObject need API 30). JDK 21.
+- Libraries: androidx.biometric 1.1.0, fragment-ktx 1.7.1 (MainActivity is a FragmentActivity for BiometricPrompt).
+  No Room/KSP: plain `SQLiteOpenHelper`.
+- Release: R8 minify + shrinkResources ON (no reflection in the app), signed with the debug key, ~3 MB.
+- Build (Git Bash): `./gradlew :app:assembleDebug`, tests `./gradlew :app:testDebugUnitTest` (JVM; org.json added
+  as test dependency).
+- Package `io.github.yashvanth1114.vaultnotes`. Local git repo, branch `main`, no remote (never push unless asked).
+  Commit after each finished step. This CLAUDE.md is git-ignored.
+
+## Architecture (app/src/main/java/io/github/yashvanth1114/vaultnotes)
+- `data/Model.kt` Note (title, blocks = Text | Check items, color, pinned, folder, dates, deleted, locked), sort, search.
+- `data/BlockOps.kt` pure checklist editing ops (line→item, item→text, Enter split/paste, backspace at start,
+  remove). Unit-tested. `data/NoteCodec.kt` JSON for blocks + vault payload.
+- `data/PublicStore.kt` `databases/notes.db` (notes + folders tables). Locked note = title in clear, content only in
+  `cipher` blob. `secure_delete=ON`, no WAL (old plaintext really gone after locking).
+- `data/VaultStore.kt` `no_backup/vault/vault.db`, separate DB: row = id, dates, pinned + one AES-GCM blob
+  (title, blocks, colour). Vault has no folders (yet).
+- `security/Crypto.kt` envelope: per-space random AES-256 DEK, wrapped by a Keystore AES-GCM key with
+  auth-per-use (timeout 0, BIOMETRIC_STRONG | DEVICE_CREDENTIAL), `setInvalidatedByBiometricEnrollment(false)`.
+  Wrapped DEK file `no_backup/keys/{locked,private}.key` = [1][12 iv][wrapped]. Spaces: LOCKED_NOTES, PRIVATE
+  (separate keys → separate fingerprint prompts). KeyLostException → "erase and start again" dialog.
+- `security/Auth.kt` BiometricPrompt with CryptoObject, suspend API.
+- `share/` `TextFormats` (txt/md/html/file names, unit-tested) + `Exporter` (PDF via PdfDocument A4 with
+  pagination between lines, PNG 1080 px wide split every 6000 px, FileProvider `${applicationId}.share` on
+  `cache/share/`, cleared at app start).
+- `ui/AppViewModel.kt` everything stateful: back stack (`Screen`), lists, vault key/decrypted notes in memory,
+  EditorSession (debounced autosave 600 ms, saves on close/background), lock/unlock, move between spaces,
+  auto-lock timer (Settings: immediately/30 s/1 min/5 min; sharing gets ≥120 s), `secure` → FLAG_SECURE.
+- `ui/NotesScreen.kt` normal + private list (shared composable), selection mode, folders chips, TrashScreen.
+  `ui/EditorScreen.kt` block editor (check items start with U+200B so backspace-at-start is detectable).
+  `ui/SettingsScreen.kt`, `ui/theme/Theme.kt` (ThemeMode system/light/dark/black × 9 palettes incl. wallpaper).
+- Leaving the private-notes screen locks it (key dropped). allowBackup=false + data extraction rules exclude all.
+
+## Session 2 additions (2026-12-08)
+- **Failsafe for lost Keystore keys** (`security/Recovery.kt`): optional recovery password. RSA-3072 key pair;
+  `keys/recovery.pub` plain, `keys/recovery.key` = PKCS8 private key sealed with PBKDF2-SHA256 (210k) → AES-GCM.
+  Every space DEK is also stored RSA-OAEP(SHA-256/MGF1-SHA-256)-wrapped in `keys/{locked,private}.rec`
+  (new DEKs get a record automatically in `Crypto.complete`, no password needed). On KeyLostException with a record
+  → RecoverDialog → `Recovery.recover` → `Crypto.prepareNew` + prompt → `Crypto.complete(existing = dek)`; notes never
+  touched. No record → erase dialog. `suggestRecovery` dialog after a space is first created; banner in private notes;
+  Settings: set / change / set new (needs fingerprints for each existing space).
+- **Encrypted backup file** (`share/BackupFile.kt`, `.vnbackup`): "VNBK"+v1+passwordSeal(zip of notes.json +
+  images/<id>). Export needs both keys (prompts); import skips notes with same (created, title), re-ids pictures.
+- **Pictures** (`data/ImageStore.kt`): `files/images` (normal: `<id>.img`, locked: `<id>.enc`) and
+  `no_backup/vault/images` (`.enc`, vault key). `Block.Image(id,w,h,sketch?)`; ids also in a plain `images` column so
+  cleanup needs no key (`sweep` at app start, skips files < 10 min old). Lock/unlock/move re-stores pictures
+  (`moveTo`, `load` tries `.enc` with key then plain). Gallery (PickVisualMedia), camera (TakePicture via FileProvider
+  `cache/camera/`), drawing (`ui/DrawingDialog.kt`, strokes JSON in the block so it can be edited again, PNG 1080 px).
+- **Formatting**: `Block.Text.spans` (`Span(start,end,Style)`: bold/italic/underline/strike/highlight/big);
+  `data/SpanOps.kt` (adjust on edit via common prefix/suffix diff, toggle, covers, stylesAt) + `ListOps` (bullets
+  "• ", numbering "1. ", Enter continues/ends lists). Editor draws spans with a VisualTransformation. Exports keep styles
+  (PDF/PNG spans, HTML tags, Markdown **/*/~~).
+- **Undo/redo** in `EditorState` (snapshots; typing bursts grouped by 1 s gaps). **Reminders** (`system/Reminders.kt`:
+  exact alarm if allowed, else 5-min window; boot/update reschedule; private notes' notifications say only "Private
+  note"). **Widget** (`system/NotesWidget.kt`, RemoteViews, latest 4 normal notes). **Private folders** (encrypted list in
+  vault `meta` table, folder inside the payload). **Hide titles of locked notes** (title moves into the cipher payload;
+  locked payload is now `{title, blocks}`; old array form still read).
+- DB versions: notes.db 2, vault.db 2 (reminder, images columns; vault meta table).
+
+## Status
+Session 1 (2026-12-08): first version. Session 2 (same day): everything above; 54 JVM unit tests pass.
+Session 3 (2026-12-08): **first emulator test** (Pixel_8_API_36). Emulator storage is nearly full (~400 MB free):
+the 64 MB debug APK won't install, so test with the **release** build (`./gradlew :app:assembleRelease`, 3.6 MB,
+same debug key) installed with `adb install -r`. That is for the emulator only, not a release for the user.
+Fixed + committed: (1) one Enter in a checklist item made 2 new items (stale onValueChange from the rebuilt field;
+CheckRow now ignores edits when `state.blocks[index] !== b`); (2) wrong recovery password now shown inside the
+recover dialog (`vm.recoverError`), was a dimmed snackbar behind it; (3) wording: changing the screen lock is fine,
+only turning it off loses keys (user asked for this behaviour; it already worked: direct PIN change and PIN→pattern
+keep keys, verified).
+Checked OK on the emulator: typing/autosave, undo/redo, bold+highlight, bullets (Enter continues, double Enter ends),
+checklist tick/strike, Enter on empty item leaves the list, lock note with PIN, locked note in list hides content,
+FLAG_SECURE on/off, private notes open/re-lock, separate searches both ways, recovery password set + wrong +
+right password after PIN removal (both spaces, notes intact), PDF share (print preview correct), drawing.
+Notes: new note/checklist focus the body, not the title (by design?). Undo drops keyboard focus (minor).
+After recovering the locked-notes key the app returns to the list; the note needs a second tap + PIN (minor).
+Saw the list screen stay black for screenshots once after a dialog was dismissed; could not reproduce.
+
+## Session 4 (2026-12-08) — search + import, NO emulator (user banned it until they say so)
+- **Search** (`data/Search.kt`, `SearchTest`): fold = lowercase, Latin/Greek/Cyrillic accents dropped (Indic marks kept),
+  punctuation/brackets → spaces, emoji = own words, ZW/variation selectors/skin tones dropped. Every query word must be
+  found (any order), also with spaces ignored ("helloworld", "e mail"); 4+ letter words allow typos (1, 2 for 8+, also
+  as word prefix); "quoted phrase"; symbol-only query = literal. Ranked: all words in title (3) > exact (2) > typo (1),
+  stable. Public search now filters in Kotlin (store.list(q="") + `searchFor`), `SearchCache` per space (keyed id +
+  updated); vault cache cleared in lockVault. Cards highlight hits in title + a snippet around the first body hit;
+  while searching the list is not split into pinned/others.
+- **Import** (`share/TextImport.kt`, `TextImportTest`): decode = BOM → UTF-16 guess (zero bytes) → strict UTF-8 that
+  also takes CESU-8 surrogate halves (suspected reason iQOO's saved .txt loses emoji elsewhere) → windows-1252.
+  toNote: first short line = title (or EXTRA_SUBJECT), ☐/☑/[ ]/[x] lines → checklist items.
+  MainActivity receives SEND (text/*) and SEND/SEND_MULTIPLE (text/*, image/*, octet-stream). One shared item opens in
+  the editor (saved on close); several are saved straight into normal notes. Settings → "Import files" (multi-pick).
+  Pictures → picture note (JPEG 90, max 2000 px).
+- **Korean / Japanese / Chinese / Thai in notes** (user: e.g. a K-drama list with Korean; not app translation):
+  foldLetter = NFKD per code point (Hangul → jamo so half-typed syllables match; ㄱ compat jamo → leading jamo;
+  full/half-width → normal; katakana → hiragana; ゛゜ → combining). 초성 search (`Folded.initials`, query of 2+
+  consonants only). Last query word ending in a final consonant also tried with it as next syllable's initial
+  (불싳 → 불시ᄎ, `Query.alt`). No typo guessing for CJK/Korean/Thai/Khmer/Myanmar (`allowsTypos`). Title sort uses
+  Collator. Import: legacy charsets GB18030/Big5/windows-31j/EUC-JP/949/874/1252 picked by `plausibility` score
+  (common hanzi/hangul lists, Thai structure check). `AsianLanguagesTest`.
+- Version 0.2.0 (code 2); APK `Downloads/VaultNotes-0.2.0.apk` (includes the languages work). All JVM tests pass.
+  EMULATOR TEST 2026-12-08 (user asked): shared 5 sample notes via adb `am start -a SEND --es EXTRA_TEXT "$(cat file)"`
+  (K-drama checklist ☑/☐ → checklist OK, JP/ZH/TH/emoji OK); searches OK: "hello world"→Hello(world), "grocrey cafe",
+  불시착 (pasted via copy in editor; adb input text can't type Hangul), "불시착 glory". Gotcha: after emulator boot, unlock
+  with PIN 1234 first or every app is "class not found" (-92). Not device-tested: .txt file/picture share, Settings import.
+  Android charset names: fallbacks EUC-KR/TIS-620/Shift_JIS in case x-windows-* missing.
+
+## Session 4b (2026-12-08) — full emulator test (user asked) + links + OLED dark, version 0.2.1
+- **Links** (`data/Links.kt`, `LinksTest`): URLs, www., bare domains (TLD list), e-mails underlined in the editor
+  (also in checklist items). Tapping one shows the LinkBar above the toolbar: Open / Copy / Share / Close.
+- **Dark = pure black (OLED)**: the separate BLACK mode was removed; any dark theme (also Follow system) is black;
+  a saved "BLACK" pref reads as DARK.
+- Pinning scrolls the list to the top; trash wording for one note; short GBK Chinese .txt no longer decoded as Thai.
+- Fixes from the test: share/camera temp files moved from cacheDir to `files/tmp/{share,camera}` (installd purged the
+  cache WHILE the share sheet was open on the low-storage emulator; phones low on space could too); reminder dialog
+  rechecks exact-alarm permission on resume and warns + links to settings when notifications are off (a dismissed
+  POST_NOTIFICATIONS prompt = silent missing reminders); widget shows "🖼 Picture" for picture-only notes; restore
+  dialog stays open with "Wrong password" inside.
+- TESTED OK on the emulator: .txt / image / Settings import (multi), CESU-8 emoji, share as image and .txt (round
+  trip back into the app), gallery + camera pictures, reminder (exact, notification, tap opens note), widget (add, tap
+  opens note), backup (2 PIN prompts) + restore (wrong pw, right pw, deleted note returns, no duplicates, private
+  note kept once), trash/undo/restore/empty, pin, folders, move to/from private, themes, auto-lock 30 s, all links.
+- APK `Downloads/VaultNotes-0.2.1.apk` (code 3). Old 0.2.0 APK still there too. Emulator test files deleted, emulator killed.
+
+## Pick up here
+000. Give the user VaultNotes-0.2.1.apk (install over the old one, notes kept). Ask how it goes on the phone.
+00. Ask the user how 0.2.0 went on the phone: share from iQOO Notes (text, .txt, image), emoji kept?, search
+    (brackets, typos, highlights, Korean K-drama list). If saved .txt emoji are still wrong, get a sample file and look at the bytes.
+0. Session 3b (2026-12-08, commit "New notes start in the title..."): fixed title focus on new notes (tested OK),
+   undo keeps focus (tested: typing after undo goes into the note, but result showed "body
+X" - check undo of a
+   typing burst once more), locked note opens right after recovery (openAfterRecovery; TESTED OK 2026-12-08, recipe:
+   `locksettings clear --old 1234`, set-pin, open locked note, recover). APK in Downloads replaced with this build.
+   USER TEST 2026-12-08: iQOO Notes SHARE as text keeps all emojis (WhatsApp OK), but its SAVED .txt file shows only
+   2 emojis in Chrome/Word/HTML viewer -> saved file likely in a legacy charset that drops emojis. So share-receive
+   (ACTION_SEND text) is the main import path; .txt file import is secondary (detect charset: BOM/UTF-8 validity,
+   fall back). Ask which 2 emojis survived + ask for a sample saved .txt in Downloads to inspect bytes.
+   NEXT (user asked): import notes from the phone's default notes app (user's phone notes app, probably vivo Notes)
+   incl. EMOJIS. Plan: receive ACTION_SEND/SEND_MULTIPLE text/plain + text files (share from the notes app ->
+   Vault Notes), plus "Import .txt files" in Settings (SAF multi-pick); first line = title. USER ANSWERED: iQOO (vivo) default Notes app, it shares notes as .txt and as image. Do not ask again:
+   build share-receive for text/plain + .txt files (and maybe images as a picture note). Emojis: check typing, PDF/PNG export and search with emoji (surrogate pairs in
+   SpanOps/BlockOps offsets).
+1. Emulator test list is DONE (Session 4b). PIN is 1234. Ask before using the emulator again (memory "no-emulator-until-told").
+2. Not built: handwriting recognition, voice notes, tags, cloud sync (would conflict with "notes stay on the phone").
