@@ -102,7 +102,7 @@ fun RecoverDialog(
         text = {
             Column {
                 Text(
-                    "Android erased the key for your ${space.label} (this happens when the screen lock is removed or reset). " +
+                    "Android erased the key for your ${space.label} (this happens when the screen lock is turned off; changing it to a new PIN, pattern or password is fine). " +
                         "Your notes are still here. Enter your recovery password to get them back; " +
                         "they will then open with your current screen lock.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -134,7 +134,7 @@ fun SuggestRecoveryDialog(onSet: () -> Unit, onDismiss: () -> Unit) {
         title = { Text("Never lose your protected notes") },
         text = {
             Text(
-                "Private and locked notes are opened with your phone's screen lock. If that screen lock is ever removed, " +
+                "Private and locked notes are opened with your phone's screen lock. Changing it is fine, but if it is ever turned off, " +
                     "Android erases the keys.\n\nSet a recovery password now: with it you can always get your notes back. " +
                     "Write it down somewhere safe; nobody (not even this app) can reset it.",
             )
