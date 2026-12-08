@@ -43,6 +43,8 @@ import io.github.yashvanth1114.vaultnotes.system.NotesWidget
 import io.github.yashvanth1114.vaultnotes.system.Reminders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -947,7 +949,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(600)
-            saveSession(s)
+            // Only the wait may be cancelled by the next keystroke. A save that has started must finish,
+            // or the note is written but never marked saved (and a new note gets inserted twice).
+            withContext(NonCancellable) { saveSession(s) }
         }
     }
 
@@ -980,6 +984,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             s.lastSaved = saved
             if (s.note.id != id || s.note.updated != saved.updated) s.note = s.note.copy(id = id, updated = saved.updated)
             if (s.vault && vaultOpen) vaultAll = vaultAll.filter { it.id != id } + saved
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             say("Couldn't save: ${e.message}")
         }
