@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
@@ -97,6 +98,7 @@ fun NoteCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    thumb: (suspend () -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(18.dp)
@@ -113,7 +115,20 @@ fun NoteCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        if (note.title.isNotBlank()) {
+        if (thumb != null && !note.locked && note.blocks.any { it is Block.Image }) {
+            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, note.id, note.updated) { value = thumb() }
+            bmp?.let {
+                androidx.compose.foundation.Image(
+                    it, null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+        if (note.locked && note.title.isBlank()) {
+            // Title hidden (Settings → hide titles of locked notes).
+        } else if (note.title.isNotBlank()) {
             Text(
                 note.title.trim(),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -139,6 +154,10 @@ fun NoteCard(
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (note.reminder != null && note.reminder > System.currentTimeMillis()) {
+                Icon(androidx.compose.material.icons.Icons.Outlined.Alarm, "Reminder", Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+            }
             if (note.folder != null) {
                 Icon(Icons.Outlined.Folder, null, Modifier.size(13.dp), tint = scheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
@@ -152,7 +171,7 @@ fun NoteCard(
 private fun NotePreview(note: Note) {
     val scheme = MaterialTheme.colorScheme
     val blocks = note.blocks.filter { it.textNotBlank() }
-    if (blocks.isEmpty() && note.title.isBlank()) {
+    if (blocks.isEmpty() && note.title.isBlank() && note.blocks.none { it is Block.Image }) {
         Text("Empty note", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         return
     }
@@ -172,6 +191,7 @@ private fun NotePreview(note: Note) {
                 )
                 lines += minOf(take, b.text.trim().count { it == '\n' } + 1)
             }
+            is Block.Image -> Unit
             is Block.Check -> {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 1.dp)) {
                     Icon(
@@ -204,6 +224,7 @@ private fun NotePreview(note: Note) {
 private fun Block.textNotBlank() = when (this) {
     is Block.Text -> text.isNotBlank()
     is Block.Check -> true
+    is Block.Image -> false
 }
 
 // ------------------------------------------------------------------ colour picker

@@ -101,6 +101,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     var folderEdit by remember { mutableStateOf<String?>(null) }
     var newFolder by rememberSaveable { mutableStateOf(false) }
     var shareNote by remember { mutableStateOf<Note?>(null) }
+    var shareKey by remember { mutableStateOf<javax.crypto.SecretKey?>(null) }
     BackHandler(enabled = selecting) { selection = emptySet() }
 
     Scaffold(
@@ -132,8 +133,13 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                                 leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                 onClick = {
                                     selMenu = false
-                                    vm.noteForShare(vault, selection.first()) { shareNote = it }
+                                    vm.noteForShare(vault, selection.first()) { n, k -> shareNote = n; shareKey = k }
                                 },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move to folder") },
+                                leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                                onClick = { selMenu = false; folderFor = selection },
                             )
                             if (!vault) {
                                 val allLocked = sel.all { it.locked }
@@ -141,11 +147,6 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                                     text = { Text(if (allLocked) "Remove lock" else "Lock with fingerprint") },
                                     leadingIcon = { Icon(if (allLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null) },
                                     onClick = { selMenu = false; vm.setLocked(selection, !allLocked); selection = emptySet() },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Move to folder") },
-                                    leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
-                                    onClick = { selMenu = false; folderFor = selection },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Move to private notes") },
@@ -195,7 +196,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                                 leadingIcon = { Icon(Icons.Outlined.Sort, null) },
                                 onClick = { menu = false; sortMenu = true },
                             )
-                            if (!vault) DropdownMenuItem(
+                            DropdownMenuItem(
                                 text = { Text("New folder") },
                                 leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
                                 onClick = { menu = false; newFolder = true },
@@ -242,6 +243,8 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                 if (vault) "Search private notes" else "Search notes",
                 onChange = { if (vault) vm.searchPrivate(it) else vm.search(it) },
             )
+            val folderList = if (vault) vm.vaultFolders else vm.folders
+            val currentFolder = if (vault) vm.vaultFolder else vm.folder
             if (vault) {
                 Text(
                     "Encrypted. Only shown after your fingerprint, and locked again when you leave.",
@@ -249,23 +252,30 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
                 )
-            } else if (vm.folders.isNotEmpty()) {
+                if (!vm.recoverySet) {
+                    TextButton(
+                        onClick = { vm.suggestRecovery = true },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) { Text("Set a recovery password so these notes are never lost") }
+                }
+            }
+            if (folderList.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
-                        FilterChip(vm.folder == null, onClick = { vm.selectFolder(null) }, label = { Text("All") })
+                        FilterChip(currentFolder == null, onClick = { vm.selectFolder(vault, null) }, label = { Text("All") })
                     }
-                    items(vm.folders) { f ->
+                    items(folderList) { f ->
                         FilterChip(
-                            vm.folder == f,
-                            onClick = { if (vm.folder == f) folderEdit = f else vm.selectFolder(f) },
+                            currentFolder == f,
+                            onClick = { if (currentFolder == f) folderEdit = f else vm.selectFolder(vault, f) },
                             label = { Text(f) },
                         )
                     }
                 }
-                if (vm.folder != null) {
+                if (currentFolder != null) {
                     Text(
                         "Tap the folder again to rename or delete it",
                         style = MaterialTheme.typography.labelSmall,
@@ -283,7 +293,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                             Icons.Outlined.Shield, "No private notes yet",
                             "Notes you write here are encrypted and hidden from the normal list.",
                         )
-                        vm.folder != null -> EmptyState(NotesIcon, "This folder is empty", "Add a note with the + button.")
+                        currentFolder != null -> EmptyState(NotesIcon, "This folder is empty", "Add a note with the + button.")
                         else -> EmptyState(NotesIcon, "No notes yet", "Tap + to write your first note.")
                     }
                 }
@@ -295,6 +305,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                         else vm.openNote(vault, n)
                     },
                     onLongClick = { n -> selection = selection + n.id },
+                    thumb = { n -> vm.thumbnail(vault, n) },
                 )
             }
         }
@@ -306,23 +317,23 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     }
     folderFor?.let { ids ->
         val current = list.filter { it.id in ids }.map { it.folder }.distinct().singleOrNull()
-        FolderPickerDialog(vm.folders, current, onPick = { vm.moveToFolder(ids, it); folderFor = null; selection = emptySet() }, onDismiss = { folderFor = null })
+        FolderPickerDialog(if (vault) vm.vaultFolders else vm.folders, current, onPick = { vm.moveToFolder(vault, ids, it); folderFor = null; selection = emptySet() }, onDismiss = { folderFor = null })
     }
-    if (newFolder) NameDialog("New folder", "", "Create", onDone = { vm.addFolder(it); newFolder = false }, onDismiss = { newFolder = false })
-    folderEdit?.let { f -> FolderEditDialog(f, vm, onDismiss = { folderEdit = null }) }
+    if (newFolder) NameDialog("New folder", "", "Create", onDone = { vm.addFolder(vault, it); newFolder = false }, onDismiss = { newFolder = false })
+    folderEdit?.let { f -> FolderEditDialog(f, vault, vm, onDismiss = { folderEdit = null }) }
     shareNote?.let { n ->
-        ShareSheet(protectedNote = vault || n.locked, onPick = { vm.share(n, it); shareNote = null; selection = emptySet() }, onDismiss = { shareNote = null })
+        ShareSheet(protectedNote = vault || n.locked, onPick = { vm.share(n, it, vault, shareKey); shareNote = null; shareKey = null; selection = emptySet() }, onDismiss = { shareNote = null })
     }
 }
 
 @Composable
-private fun FolderEditDialog(name: String, vm: AppViewModel, onDismiss: () -> Unit) {
+private fun FolderEditDialog(name: String, vault: Boolean, vm: AppViewModel, onDismiss: () -> Unit) {
     var mode by remember { mutableStateOf(0) } // 0 choose, 1 rename, 2 delete
     when (mode) {
-        1 -> NameDialog("Rename folder", name, "Rename", onDone = { vm.renameFolder(name, it); onDismiss() }, onDismiss = onDismiss)
+        1 -> NameDialog("Rename folder", name, "Rename", onDone = { vm.renameFolder(vault, name, it); onDismiss() }, onDismiss = onDismiss)
         2 -> ConfirmDialog(
             "Delete folder “$name”?", "The notes in it are kept; they just won't be in a folder any more.", "Delete folder",
-            onConfirm = { vm.deleteFolder(name) }, onDismiss = onDismiss,
+            onConfirm = { vm.deleteFolder(vault, name) }, onDismiss = onDismiss,
         )
         else -> androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismiss,
@@ -375,6 +386,7 @@ private fun NotesGrid(
     selection: Set<Long>,
     onClick: (Note) -> Unit,
     onLongClick: (Note) -> Unit,
+    thumb: (suspend (Note) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
 ) {
     val pinned = list.filter { it.pinned }
     val others = list.filter { !it.pinned }
@@ -392,9 +404,9 @@ private fun NotesGrid(
             )
         }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Pinned")
-        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }) }
+        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }) }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Others")
-        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }) }
+        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }) }
     }
 }
 

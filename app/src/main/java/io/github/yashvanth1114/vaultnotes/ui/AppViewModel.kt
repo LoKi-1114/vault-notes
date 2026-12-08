@@ -2,27 +2,41 @@ package io.github.yashvanth1114.vaultnotes.ui
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.yashvanth1114.vaultnotes.NotesApp
 import io.github.yashvanth1114.vaultnotes.data.Block
+import io.github.yashvanth1114.vaultnotes.data.ImageStore
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteCodec
 import io.github.yashvanth1114.vaultnotes.data.Prefs
+import io.github.yashvanth1114.vaultnotes.data.PublicStore
 import io.github.yashvanth1114.vaultnotes.data.matches
 import io.github.yashvanth1114.vaultnotes.data.sortedFor
 import io.github.yashvanth1114.vaultnotes.security.AuthResult
 import io.github.yashvanth1114.vaultnotes.security.Authenticator
 import io.github.yashvanth1114.vaultnotes.security.Crypto
 import io.github.yashvanth1114.vaultnotes.security.KeyLostException
+import io.github.yashvanth1114.vaultnotes.security.Recovery
 import io.github.yashvanth1114.vaultnotes.security.Space
+import io.github.yashvanth1114.vaultnotes.security.WrongPasswordException
+import io.github.yashvanth1114.vaultnotes.share.BackupFile
 import io.github.yashvanth1114.vaultnotes.share.Exporter
 import io.github.yashvanth1114.vaultnotes.share.ShareFormat
+import io.github.yashvanth1114.vaultnotes.system.NotesWidget
+import io.github.yashvanth1114.vaultnotes.system.Reminders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -33,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import javax.crypto.SecretKey
 
@@ -59,6 +74,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val vaultStore = app.vaultStore
     private val settings = app.settings
     val prefs: StateFlow<Prefs> = settings.prefs
+    private val keysDir = Crypto.keysDir(app)
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -85,12 +101,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var vaultQuery by mutableStateOf("")
         private set
+    var vaultFolder by mutableStateOf<String?>(null)
+        private set
     private var vaultAll by mutableStateOf<List<Note>>(emptyList())
+    private var vaultFolderList by mutableStateOf<List<String>>(emptyList())
 
     val vaultNotes: List<Note>
-        get() = vaultAll.filter { it.deleted == null && it.matches(vaultQuery) }.sortedFor(prefs.value.sort)
+        get() = vaultAll.filter { it.deleted == null && it.matches(vaultQuery) && (vaultFolder == null || it.folder == vaultFolder) }
+            .sortedFor(prefs.value.sort)
     val vaultTrash: List<Note>
         get() = vaultAll.filter { it.deleted != null }.sortedByDescending { it.deleted }
+    val vaultFolders: List<String>
+        get() = (vaultFolderList + vaultAll.mapNotNull { it.folder }).distinct()
 
     // ---- editor
     var editor by mutableStateOf<EditorSession?>(null)
@@ -98,8 +120,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var saveJob: Job? = null
     private val saveMutex = Mutex()
 
-    /** A key that can no longer be used (screen lock removed): offer to erase what it protected. */
+    // ---- keys, recovery, long tasks
+    /** A key is gone and there is no recovery record: offer to erase what it protected. */
     var keyLost by mutableStateOf<Space?>(null)
+    /** A key is gone but a recovery record exists: ask for the recovery password. */
+    var recoveryFor by mutableStateOf<Space?>(null)
+    /** Suggest setting a recovery password (shown after a protected space is first used). */
+    var suggestRecovery by mutableStateOf(false)
+    var recoverySet by mutableStateOf(Recovery.isSet(keysDir))
+        private set
+    /** A long task is running (text to show), or null. */
+    var busy by mutableStateOf<String?>(null)
+        private set
 
     /** Hide the screen from screenshots and the recent-apps preview while anything secret is showing. */
     val secure: Boolean
@@ -110,6 +142,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sharing = false
     private var lockJob: Job? = null
     private var refreshJob: Job? = null
+
+    /** Decoded pictures (also decrypted ones): dropped whenever something locks. */
+    private val images = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
 
     init {
         refresh()
@@ -139,6 +176,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Intents from reminders and the widget. */
+    fun handleIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        val id = intent.getLongExtra(Reminders.EXTRA_ID, -1)
+        val vault = intent.getBooleanExtra(Reminders.EXTRA_VAULT, false)
+        if (action != NotesWidget.ACTION_NEW && action != NotesWidget.ACTION_NEW_CHECKLIST && action != Reminders.ACTION_OPEN) return
+        if (editor != null) closeEditor()
+        when (action) {
+            NotesWidget.ACTION_NEW, NotesWidget.ACTION_NEW_CHECKLIST -> {
+                if (vaultOpen) lockVault()
+                stack.removeAll { it != Screen.Home }
+                newNote(false, action == NotesWidget.ACTION_NEW_CHECKLIST)
+            }
+            Reminders.ACTION_OPEN -> if (id >= 0) {
+                if (vault) openVault { openById(true, id) }
+                else {
+                    if (vaultOpen) lockVault()
+                    stack.removeAll { it != Screen.Home }
+                    openById(false, id)
+                }
+            }
+        }
+        intent.action = null
+    }
+
     // ================================================================ lists
 
     fun refresh() {
@@ -152,6 +214,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             folders = fs
             loaded = true
             if (stack.any { it is Screen.Trash && !it.vault }) refreshTrash()
+            withContext(Dispatchers.IO) { runCatching { NotesWidget.refresh(app) } }
         }
     }
 
@@ -174,9 +237,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         vaultQuery = q
     }
 
-    fun selectFolder(f: String?) {
-        folder = f
-        refresh()
+    fun selectFolder(vault: Boolean, f: String?) {
+        if (vault) vaultFolder = f else {
+            folder = f
+            refresh()
+        }
     }
 
     fun updatePrefs(change: (Prefs) -> Prefs) {
@@ -198,79 +263,291 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Shows the fingerprint / screen-lock prompt and returns [space]'s data key, or null. */
     private suspend fun unlock(space: Space, title: String, subtitle: String): SecretKey? {
+        if (space == Space.PRIVATE) vaultKey?.let { return it }
         val act = activity.get() ?: return null
         val auth = Authenticator(act)
-        auth.unavailableReason()?.let { say(it); return null }
+        auth.unavailableReason()?.let { reason ->
+            // No screen lock at all: if a key was set up before, it is gone; recovery needs a new screen lock first.
+            say(reason)
+            return null
+        }
         val pending = try {
             withContext(Dispatchers.IO) { Crypto.prepare(app, space) }
         } catch (e: KeyLostException) {
-            keyLost = space
+            if (Recovery.hasRecord(keysDir, space)) recoveryFor = space else keyLost = space
             return null
         } catch (e: Exception) {
             say("Couldn't prepare the key: ${e.message}")
             return null
         }
+        val result = authenticate(auth, title, subtitle, pending)
+        if (result !is AuthResult.Success) return null
+        return try {
+            val key = withContext(Dispatchers.IO) { Crypto.complete(app, pending) }
+            if (pending.creating && !Recovery.isSet(keysDir)) suggestRecovery = true
+            key
+        } catch (e: Exception) {
+            say("Couldn't open the key: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun authenticate(auth: Authenticator, title: String, subtitle: String, pending: Crypto.Pending): AuthResult {
         authInProgress = true
         val result = try {
             auth.authenticate(title, subtitle, pending.cipher)
         } finally {
             authInProgress = false
         }
-        return when (result) {
-            is AuthResult.Success -> try {
-                withContext(Dispatchers.IO) { Crypto.complete(app, pending) }
-            } catch (e: Exception) {
-                say("Couldn't open the key: ${e.message}")
-                null
-            }
-            AuthResult.Cancelled -> null
-            is AuthResult.Error -> {
-                say(result.message); null
-            }
-        }
+        if (result is AuthResult.Error) say(result.message)
+        return result
     }
 
-    /** Erase what a lost key protected, so that space can be used again. */
+    /** Erase what a lost key protected, so that space can be used again (only when there's no recovery). */
     fun resetSpace(space: Space) {
         keyLost = null
+        recoveryFor = null
         io {
             when (space) {
-                Space.LOCKED_NOTES -> publicStore.deleteLocked()
-                Space.PRIVATE -> vaultStore.deleteAll()
+                Space.LOCKED_NOTES -> {
+                    val ids = publicStore.lockedIds()
+                    ids.forEach { id -> publicStore.get(id)?.note?.imageIds?.forEach { app.publicImages.delete(it) } }
+                    publicStore.deleteLocked()
+                }
+                Space.PRIVATE -> {
+                    vaultStore.allImageIds().forEach { app.vaultImages.delete(it) }
+                    vaultStore.deleteAll()
+                }
             }
             Crypto.reset(app, space)
             say(if (space == Space.PRIVATE) "Private notes were reset" else "Locked notes were removed")
         }
     }
 
-    private fun decryptLocked(stored: io.github.yashvanth1114.vaultnotes.data.PublicStore.Stored, key: SecretKey): Note =
-        stored.note.copy(blocks = NoteCodec.blocksFromJson(Crypto.openText(key, stored.cipher!!)))
+    // ================================================================ recovery password
 
-    private fun lockedCipher(note: Note, key: SecretKey): ByteArray =
-        Crypto.sealText(key, NoteCodec.blocksToJson(note.blocks))
+    /** Set (or set again) the recovery password: every existing key is protected with it. */
+    fun setupRecovery(password: String) {
+        viewModelScope.launch {
+            val deks = HashMap<Space, SecretKey>()
+            for (space in Space.entries) {
+                if (!Crypto.hasKey(app, space)) continue
+                val key = unlock(space, "Protect your ${space.label}", "Confirm it's you to add them to the recovery password")
+                if (key == null) {
+                    if (recoveryFor == space || keyLost == space) continue // already lost: nothing to protect here
+                    say("Recovery password not set (cancelled)")
+                    return@launch
+                }
+                deks[space] = key
+            }
+            busy = "Setting up the recovery password…"
+            try {
+                withContext(Dispatchers.IO) { Recovery.setup(keysDir, password.toCharArray(), deks) }
+                recoverySet = true
+                suggestRecovery = false
+                say("Recovery password set. Keep it somewhere safe.")
+            } catch (e: Exception) {
+                say("Couldn't set the recovery password: ${e.message}")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    fun changeRecovery(old: String, new: String) {
+        viewModelScope.launch {
+            busy = "Changing the recovery password…"
+            try {
+                withContext(Dispatchers.IO) { Recovery.changePassword(keysDir, old.toCharArray(), new.toCharArray()) }
+                say("Recovery password changed")
+            } catch (e: WrongPasswordException) {
+                say("The current recovery password is wrong")
+            } catch (e: Exception) {
+                say("Couldn't change it: ${e.message}")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    /** Get a lost key back with the recovery password and protect it with the current screen lock. */
+    fun recover(space: Space, password: String) {
+        viewModelScope.launch {
+            val act = activity.get() ?: return@launch
+            val auth = Authenticator(act)
+            auth.unavailableReason()?.let {
+                say("Set a screen lock on your phone first, then try again. Your notes are safe.")
+                return@launch
+            }
+            busy = "Checking the recovery password…"
+            val dek = try {
+                withContext(Dispatchers.IO) { Recovery.recover(keysDir, space, password.toCharArray()) }
+            } catch (e: WrongPasswordException) {
+                busy = null
+                say("Wrong recovery password")
+                return@launch
+            } catch (e: Exception) {
+                busy = null
+                say("Couldn't recover: ${e.message}")
+                return@launch
+            }
+            busy = null
+            val pending = withContext(Dispatchers.IO) { Crypto.prepareNew(space) }
+            val result = authenticate(auth, "Protect your ${space.label}", "Confirm with your current screen lock", pending)
+            if (result !is AuthResult.Success) return@launch
+            try {
+                val key = withContext(Dispatchers.IO) { Crypto.complete(app, pending, existing = dek) }
+                recoveryFor = null
+                say("Recovered. Your ${space.label} are safe and use your current screen lock now.")
+                if (space == Space.PRIVATE) enterVault(key, null)
+            } catch (e: Exception) {
+                say("Couldn't save the key: ${e.message}")
+            }
+        }
+    }
+
+    // ================================================================ locked-note helpers
+
+    private fun decryptLocked(stored: PublicStore.Stored, key: SecretKey): Note {
+        val (title, blocks) = NoteCodec.fromLockedPayload(Crypto.openText(key, stored.cipher!!))
+        return stored.note.copy(title = title ?: stored.note.title, blocks = blocks)
+    }
+
+    private fun saveLocked(note: Note, key: SecretKey): Long =
+        publicStore.save(note, Crypto.sealText(key, NoteCodec.lockedPayload(note)), prefs.value.hideLockedTitles)
+
+    /** Encrypt or decrypt titles of all locked notes after the setting changed. */
+    fun setHideLockedTitles(hide: Boolean) {
+        viewModelScope.launch {
+            val ids = withContext(Dispatchers.IO) { publicStore.lockedIds() }
+            if (ids.isNotEmpty()) {
+                val key = unlock(Space.LOCKED_NOTES, if (hide) "Hide titles" else "Show titles", "Confirm it's you") ?: return@launch
+                updatePrefs { it.copy(hideLockedTitles = hide) }
+                withContext(Dispatchers.IO) {
+                    ids.forEach { id -> publicStore.get(id)?.let { saveLocked(decryptLocked(it, key), key) } }
+                }
+                refresh()
+            } else updatePrefs { it.copy(hideLockedTitles = hide) }
+        }
+    }
+
+    // ================================================================ pictures
+
+    private fun storeFor(vault: Boolean): ImageStore = if (vault) app.vaultImages else app.publicImages
+
+    /** Key that opens pictures of the editor's note (null = plain). */
+    private fun EditorSession.imageKey(): SecretKey? = if (vault) vaultKey else lockKey
+
+    /** Key new pictures of the editor's note are encrypted with. */
+    private fun EditorSession.newImageKey(): SecretKey? = if (vault) vaultKey else if (note.locked) lockKey else null
+
+    private fun decode(bytes: ByteArray, maxSide: Int): ImageBitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.asImageBitmap()
+    }
+
+    /** A picture of the open note, for the editor ([maxSide] px). */
+    suspend fun editorImage(b: Block.Image, maxSide: Int = 1600): ImageBitmap? {
+        val s = editor ?: return null
+        val cacheKey = "${if (s.vault) "v" else "p"}:${b.id}:$maxSide"
+        images.get(cacheKey)?.let { return it }
+        val key = s.imageKey()
+        return withContext(Dispatchers.IO) {
+            storeFor(s.vault).load(b.id, key)?.let { decode(it, maxSide) }
+        }?.also { images.put(cacheKey, it) }
+    }
+
+    /** The first picture of a note in a list (not for locked notes). */
+    suspend fun thumbnail(vault: Boolean, note: Note): ImageBitmap? {
+        if (note.locked) return null
+        val b = note.blocks.firstOrNull { it is Block.Image } as? Block.Image ?: return null
+        val cacheKey = "${if (vault) "v" else "p"}:${b.id}:400"
+        images.get(cacheKey)?.let { return it }
+        val key = if (vault) vaultKey ?: return null else null
+        return withContext(Dispatchers.IO) { storeFor(vault).load(b.id, key)?.let { decode(it, 400) } }
+            ?.also { images.put(cacheKey, it) }
+    }
+
+    /** Store a picture from the gallery/camera in the open note's space. Returns the block to insert. */
+    suspend fun importImage(uri: Uri): Block.Image? {
+        val s = editor ?: return null
+        return try {
+            withContext(Dispatchers.IO) {
+                val src = ImageDecoder.createSource(app.contentResolver, uri)
+                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    val w = info.size.width; val h = info.size.height
+                    val scale = minOf(1f, 1600f / maxOf(w, h))
+                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                val bytes = ByteArrayOutputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, out); out.toByteArray()
+                }
+                val id = storeFor(s.vault).save(bytes, s.newImageKey())
+                Block.Image(id, bmp.width, bmp.height).also { bmp.recycle() }
+            }
+        } catch (e: Exception) {
+            say("Couldn't add the picture: ${e.message}")
+            null
+        }
+    }
+
+    /** Store a drawing (PNG) in the open note's space. */
+    suspend fun saveDrawing(png: ByteArray, width: Int, height: Int, sketch: String): Block.Image? {
+        val s = editor ?: return null
+        return withContext(Dispatchers.IO) {
+            val id = storeFor(s.vault).save(png, s.newImageKey())
+            Block.Image(id, width, height, sketch)
+        }
+    }
+
+    /** Re-store pictures when a note changes space or lock state. */
+    private fun moveImages(ids: List<String>, from: ImageStore, fromKey: SecretKey?, to: ImageStore, toKey: SecretKey?) {
+        ids.forEach { from.moveTo(it, fromKey, to, toKey) }
+    }
 
     // ================================================================ private notes
 
-    fun openVault() {
+    fun openVault(then: (() -> Unit)? = null) {
         if (vaultOpen) {
-            if (stack.lastOrNull() != Screen.Vault) push(Screen.Vault)
+            if (stack.lastOrNull() != Screen.Vault) {
+                stack.removeAll { it != Screen.Home && it != Screen.Vault }
+                if (Screen.Vault !in stack) push(Screen.Vault)
+            }
+            then?.invoke()
             return
         }
         viewModelScope.launch {
             val key = unlock(Space.PRIVATE, "Private notes", "Confirm it's you to open your private notes") ?: return@launch
-            vaultKey = key
-            vaultAll = withContext(Dispatchers.IO) {
-                val all = vaultStore.all(key)
-                // Private trash also empties itself after 30 days.
-                val cutoff = System.currentTimeMillis() - NotesApp.TRASH_DAYS * 86_400_000L
-                val old = all.filter { (it.deleted ?: Long.MAX_VALUE) < cutoff }
-                if (old.isNotEmpty()) vaultStore.delete(old.map { it.id })
-                all - old.toSet()
-            }
-            vaultQuery = ""
-            vaultOpen = true
-            push(Screen.Vault)
+            enterVault(key, then)
         }
+    }
+
+    private suspend fun enterVault(key: SecretKey, then: (() -> Unit)?) {
+        vaultKey = key
+        val (all, fl) = withContext(Dispatchers.IO) {
+            val all = vaultStore.all(key)
+            // Private trash also empties itself after 30 days.
+            val cutoff = System.currentTimeMillis() - NotesApp.TRASH_DAYS * 86_400_000L
+            val old = all.filter { (it.deleted ?: Long.MAX_VALUE) < cutoff }
+            if (old.isNotEmpty()) {
+                vaultStore.delete(old.map { it.id })
+                old.flatMap { it.imageIds }.forEach { app.vaultImages.delete(it) }
+            }
+            (all - old.toSet()) to vaultStore.folders(key)
+        }
+        vaultAll = all
+        vaultFolderList = fl
+        vaultQuery = ""
+        vaultFolder = null
+        vaultOpen = true
+        stack.removeAll { it != Screen.Home }
+        push(Screen.Vault)
+        then?.invoke()
     }
 
     /** Close private notes: the key and every decrypted note leave memory. */
@@ -285,7 +562,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         vaultKey = null
         vaultOpen = false
         vaultAll = emptyList()
+        vaultFolderList = emptyList()
         vaultQuery = ""
+        vaultFolder = null
+        images.evictAll()
         stack.removeAll { it == Screen.Vault || (it is Screen.Trash && it.vault) || (it == Screen.Editor && editor == null) }
         if (stack.isEmpty()) stack += Screen.Home
     }
@@ -299,7 +579,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val key = vaultKey ?: return
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                vaultAll.filter { it.id in ids }.forEach { vaultStore.save(change(it), key) }
+                vaultAll.filter { it.id in ids }.forEach {
+                    val n = change(it)
+                    vaultStore.save(n, key)
+                    Reminders.sync(app, true, n.id, n.reminder, n.deleted != null)
+                }
             }
             reloadVault()
         }
@@ -315,30 +599,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (vault) vaultChange(ids) { it.copy(color = color) } else io { publicStore.setColor(ids, color) }
     }
 
-    fun moveToFolder(ids: Set<Long>, folder: String?) = io {
-        if (folder != null) publicStore.addFolder(folder)
-        publicStore.setFolder(ids, folder)
+    fun moveToFolder(vault: Boolean, ids: Set<Long>, folder: String?) {
+        if (vault) {
+            if (folder != null) addFolder(true, folder)
+            vaultChange(ids) { it.copy(folder = folder) }
+        } else io {
+            if (folder != null) publicStore.addFolder(folder)
+            publicStore.setFolder(ids, folder)
+        }
         say(if (folder == null) "Removed from folder" else "Moved to “$folder”")
     }
 
     fun moveToTrash(vault: Boolean, ids: Set<Long>) {
         val now = System.currentTimeMillis()
-        if (vault) vaultChange(ids) { it.copy(deleted = now) } else io { publicStore.trash(ids) }
+        if (vault) vaultChange(ids) { it.copy(deleted = now) } else io {
+            publicStore.trash(ids)
+            ids.forEach { Reminders.cancel(app, false, it) }
+        }
         val n = ids.size
         say(if (n == 1) "Note moved to trash" else "$n notes moved to trash", "Undo") { restore(vault, ids) }
     }
 
     fun restore(vault: Boolean, ids: Set<Long>) {
-        if (vault) vaultChange(ids) { it.copy(deleted = null) } else io { publicStore.restore(ids) }
+        if (vault) vaultChange(ids) { it.copy(deleted = null) } else io {
+            publicStore.restore(ids)
+            ids.forEach { id -> publicStore.get(id)?.note?.let { Reminders.sync(app, false, id, it.reminder, false) } }
+        }
     }
 
     fun deleteForever(vault: Boolean, ids: Set<Long>) {
         if (vault) {
             viewModelScope.launch {
-                withContext(Dispatchers.IO) { vaultStore.delete(ids) }
+                withContext(Dispatchers.IO) {
+                    vaultAll.filter { it.id in ids }.forEach { n -> n.imageIds.forEach { app.vaultImages.delete(it) } }
+                    vaultStore.delete(ids)
+                    ids.forEach { Reminders.cancel(app, true, it) }
+                }
                 reloadVault()
             }
-        } else io { publicStore.delete(ids) }
+        } else io {
+            ids.forEach { id -> publicStore.get(id)?.note?.imageIds?.forEach { app.publicImages.delete(it) } }
+            publicStore.delete(ids)
+            ids.forEach { Reminders.cancel(app, false, it) }
+        }
     }
 
     fun emptyTrash(vault: Boolean) {
@@ -358,8 +661,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     for (id in ids) {
                         val stored = publicStore.get(id) ?: continue
                         if (stored.note.locked == locked) continue
-                        if (locked) publicStore.save(stored.note.copy(locked = true), lockedCipher(stored.note, key))
-                        else publicStore.save(decryptLocked(stored, key).copy(locked = false))
+                        val imgs = stored.note.imageIds
+                        if (locked) {
+                            moveImages(imgs, app.publicImages, null, app.publicImages, key)
+                            saveLocked(stored.note.copy(locked = true), key)
+                        } else {
+                            publicStore.save(decryptLocked(stored, key).copy(locked = false))
+                            moveImages(imgs, app.publicImages, key, app.publicImages, null)
+                        }
                     }
                 }
                 say(
@@ -380,14 +689,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val lockKey = if (anyLocked) {
                 unlock(Space.LOCKED_NOTES, "Move locked notes", "Confirm it's you to open the locked notes") ?: return@launch
             } else null
-            val key = vaultKey ?: unlock(Space.PRIVATE, "Move to private notes", "Confirm it's you") ?: return@launch
+            val key = unlock(Space.PRIVATE, "Move to private notes", "Confirm it's you") ?: return@launch
             try {
                 withContext(Dispatchers.IO) {
                     for (id in ids) {
                         val stored = publicStore.get(id) ?: continue
                         val full = if (stored.note.locked) decryptLocked(stored, lockKey!!) else stored.note
-                        vaultStore.save(full.copy(id = 0, locked = false, folder = null, deleted = null), key)
+                        moveImages(full.imageIds, app.publicImages, lockKey, app.vaultImages, key)
+                        val newId = vaultStore.save(full.copy(id = 0, locked = false, folder = null, deleted = null), key)
                         publicStore.delete(listOf(id))
+                        Reminders.cancel(app, false, id)
+                        Reminders.sync(app, true, newId, full.reminder, false)
                     }
                 }
                 if (vaultOpen) reloadVault()
@@ -405,8 +717,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 vaultAll.filter { it.id in ids }.forEach { n ->
-                    publicStore.save(n.copy(id = 0, locked = false, deleted = null))
+                    moveImages(n.imageIds, app.vaultImages, key, app.publicImages, null)
+                    val newId = publicStore.save(n.copy(id = 0, locked = false, deleted = null, folder = null))
                     vaultStore.delete(listOf(n.id))
+                    Reminders.cancel(app, true, n.id)
+                    Reminders.sync(app, false, newId, n.reminder, false)
                 }
             }
             reloadVault()
@@ -416,34 +731,66 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- folders
-    fun addFolder(name: String) = io { publicStore.addFolder(name.trim()) }
-
-    fun renameFolder(old: String, new: String) = io {
-        publicStore.renameFolder(old, new.trim())
-        if (folder == old) folder = new.trim()
+    fun addFolder(vault: Boolean, name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        if (vault) {
+            val key = vaultKey ?: return
+            if (n in vaultFolderList) return
+            vaultFolderList = vaultFolderList + n
+            val list = vaultFolderList
+            viewModelScope.launch(Dispatchers.IO) { vaultStore.saveFolders(key, list) }
+        } else io { publicStore.addFolder(n) }
     }
 
-    fun deleteFolder(name: String) = io {
-        publicStore.deleteFolder(name)
-        if (folder == name) folder = null
+    fun renameFolder(vault: Boolean, old: String, new: String) {
+        val n = new.trim()
+        if (vault) {
+            val key = vaultKey ?: return
+            vaultFolderList = vaultFolders.map { if (it == old) n else it }.distinct()
+            val list = vaultFolderList
+            viewModelScope.launch(Dispatchers.IO) { vaultStore.saveFolders(key, list) }
+            vaultChange(vaultAll.filter { it.folder == old }.map { it.id }) { it.copy(folder = n) }
+            if (vaultFolder == old) vaultFolder = n
+        } else io {
+            publicStore.renameFolder(old, n)
+            if (folder == old) folder = n
+        }
+    }
+
+    fun deleteFolder(vault: Boolean, name: String) {
+        if (vault) {
+            val key = vaultKey ?: return
+            vaultFolderList = vaultFolderList - name
+            val list = vaultFolderList
+            viewModelScope.launch(Dispatchers.IO) { vaultStore.saveFolders(key, list) }
+            vaultChange(vaultAll.filter { it.folder == name }.map { it.id }) { it.copy(folder = null) }
+            if (vaultFolder == name) vaultFolder = null
+        } else io {
+            publicStore.deleteFolder(name)
+            if (folder == name) folder = null
+        }
     }
 
     // ================================================================ editor
 
     fun newNote(vault: Boolean, checklist: Boolean) {
         val blocks = if (checklist) listOf<Block>(Block.Check("")) else listOf(Block.Text(""))
-        editor = EditorSession(vault, Note(blocks = blocks, folder = if (vault) null else folder), null)
+        val f = if (vault) vaultFolder else folder
+        editor = EditorSession(vault, Note(blocks = blocks, folder = f), null)
         push(Screen.Editor)
     }
 
-    fun openNote(vault: Boolean, listed: Note) {
+    fun openNote(vault: Boolean, listed: Note) = openById(vault, listed.id)
+
+    private fun openById(vault: Boolean, id: Long) {
         if (vault) {
-            editor = EditorSession(true, vaultAll.firstOrNull { it.id == listed.id } ?: return, null)
+            editor = EditorSession(true, vaultAll.firstOrNull { it.id == id } ?: return, null)
             push(Screen.Editor)
             return
         }
         viewModelScope.launch {
-            val stored = withContext(Dispatchers.IO) { publicStore.get(listed.id) } ?: return@launch
+            val stored = withContext(Dispatchers.IO) { publicStore.get(id) } ?: run { say("That note no longer exists"); return@launch }
             if (!stored.note.locked) {
                 editor = EditorSession(false, stored.note, null)
                 push(Screen.Editor)
@@ -473,20 +820,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun saveSession(s: EditorSession, vaultKeyOverride: SecretKey? = null) = saveMutex.withLock {
-        val n = s.note
+        val n = s.note.copy(imageIds = s.note.blockImageIds)
         val last = s.lastSaved
         if (last != null && sameContent(n, last)) return@withLock
         if (n.id == 0L && n.isBlank) return@withLock
-        val toSave = n.copy(updated = if (last == null || n.title != last.title || n.blocks != last.blocks) System.currentTimeMillis() else n.updated)
+        val contentChanged = last == null || n.title != last.title || n.blocks != last.blocks
+        val toSave = n.copy(updated = if (contentChanged) System.currentTimeMillis() else n.updated)
         try {
             val id = withContext(Dispatchers.IO) {
-                if (s.vault) {
+                val id = if (s.vault) {
                     val key = vaultKeyOverride ?: vaultKey ?: error("Private notes are locked")
                     vaultStore.save(toSave, key)
-                } else if (toSave.locked) {
-                    val key = s.lockKey ?: error("Locked note without key")
-                    publicStore.save(toSave, lockedCipher(toSave, key))
-                } else publicStore.save(toSave)
+                } else {
+                    val wasLocked = last?.locked ?: false
+                    if (toSave.locked != wasLocked) {
+                        // Lock state changed: pictures follow (encrypted ↔ plain).
+                        val key = s.lockKey
+                        moveImages(toSave.imageIds, app.publicImages, key, app.publicImages, if (toSave.locked) key else null)
+                    }
+                    if (toSave.locked) saveLocked(toSave, s.lockKey ?: error("Locked note without key"))
+                    else publicStore.save(toSave)
+                }
+                if (last?.reminder != toSave.reminder || last == null) Reminders.sync(app, s.vault, id, toSave.reminder, false)
+                id
             }
             val saved = toSave.copy(id = id)
             s.lastSaved = saved
@@ -499,7 +855,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sameContent(a: Note, b: Note) =
         a.title == b.title && a.blocks == b.blocks && a.color == b.color && a.pinned == b.pinned &&
-            a.folder == b.folder && a.locked == b.locked
+            a.folder == b.folder && a.locked == b.locked && a.reminder == b.reminder
 
     fun closeEditor() {
         val s = editor ?: run { stack.remove(Screen.Editor); return }
@@ -511,11 +867,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // Everything was erased: drop the empty note instead of keeping a blank card.
                 withContext(Dispatchers.IO) {
                     if (s.vault) vaultKey?.let { vaultStore.delete(listOf(s.note.id)) } else publicStore.delete(listOf(s.note.id))
+                    Reminders.cancel(app, s.vault, s.note.id)
                 }
                 if (s.vault) reloadVault()
             } else {
                 saveSession(s)
             }
+            if (!s.vault && s.lockKey != null) images.evictAll()
             s.lockKey = null
             refresh()
         }
@@ -553,24 +911,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = editor ?: return
         saveJob?.cancel()
         viewModelScope.launch {
+            val n = s.note.copy(imageIds = s.note.blockImageIds)
             if (s.vault) {
                 val key = vaultKey ?: return@launch
                 editor = null
                 stack.remove(Screen.Editor)
                 withContext(Dispatchers.IO) {
-                    publicStore.save(s.note.copy(id = 0, locked = false, deleted = null, updated = System.currentTimeMillis()))
-                    if (s.note.id != 0L) vaultStore.delete(listOf(s.note.id))
+                    moveImages(n.imageIds, app.vaultImages, key, app.publicImages, null)
+                    val newId = publicStore.save(n.copy(id = 0, locked = false, deleted = null, folder = null, updated = System.currentTimeMillis()))
+                    if (n.id != 0L) vaultStore.delete(listOf(n.id))
+                    Reminders.cancel(app, true, n.id)
+                    Reminders.sync(app, false, newId, n.reminder, false)
                 }
                 reloadVault()
                 refresh()
                 say("Moved to notes")
             } else {
-                val key = vaultKey ?: unlock(Space.PRIVATE, "Move to private notes", "Confirm it's you") ?: return@launch
+                val key = unlock(Space.PRIVATE, "Move to private notes", "Confirm it's you") ?: return@launch
                 editor = null
                 stack.remove(Screen.Editor)
                 withContext(Dispatchers.IO) {
-                    vaultStore.save(s.note.copy(id = 0, locked = false, folder = null, deleted = null, updated = System.currentTimeMillis()), key)
-                    if (s.note.id != 0L) publicStore.delete(listOf(s.note.id))
+                    moveImages(n.imageIds, app.publicImages, s.lockKey, app.vaultImages, key)
+                    val newId = vaultStore.save(n.copy(id = 0, locked = false, folder = null, deleted = null, updated = System.currentTimeMillis()), key)
+                    if (n.id != 0L) publicStore.delete(listOf(n.id))
+                    Reminders.cancel(app, false, n.id)
+                    Reminders.sync(app, true, newId, n.reminder, false)
                 }
                 if (vaultOpen) reloadVault()
                 refresh()
@@ -581,11 +946,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ================================================================ share
 
-    fun share(note: Note, format: ShareFormat) {
+    /** Share [note] ([vault] / [lockKey] say how its pictures are stored). */
+    fun share(note: Note, format: ShareFormat, vault: Boolean, lockKey: SecretKey?) {
         val act = activity.get() ?: return
+        val store = storeFor(vault)
+        val key = if (vault) vaultKey else lockKey
         viewModelScope.launch {
             try {
-                val intent: Intent = withContext(Dispatchers.IO) { Exporter.shareIntent(app, note, format) }
+                val intent: Intent = withContext(Dispatchers.IO) {
+                    Exporter.shareIntent(app, note, format) { store.load(it.id, key) }
+                }
                 sharing = true
                 act.startActivity(intent)
             } catch (e: Exception) {
@@ -594,16 +964,126 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** For "share" from a list selection: the full note (decrypted if needed). */
-    fun noteForShare(vault: Boolean, id: Long, then: (Note) -> Unit) {
+    fun shareEditor(note: Note, format: ShareFormat) {
+        val s = editor ?: return
+        share(note, format, s.vault, s.lockKey)
+    }
+
+    /** For "share" from a list selection: the full note (decrypted if needed) and its key. */
+    fun noteForShare(vault: Boolean, id: Long, then: (Note, SecretKey?) -> Unit) {
         if (vault) {
-            vaultAll.firstOrNull { it.id == id }?.let(then); return
+            vaultAll.firstOrNull { it.id == id }?.let { then(it, null) }; return
         }
         viewModelScope.launch {
             val stored = withContext(Dispatchers.IO) { publicStore.get(id) } ?: return@launch
-            if (!stored.note.locked) { then(stored.note); return@launch }
+            if (!stored.note.locked) { then(stored.note, null); return@launch }
             val key = unlock(Space.LOCKED_NOTES, "Share locked note", "Confirm it's you") ?: return@launch
-            then(withContext(Dispatchers.IO) { decryptLocked(stored, key) })
+            then(withContext(Dispatchers.IO) { decryptLocked(stored, key) }, key)
+        }
+    }
+
+    // ================================================================ backup
+
+    /** Write every note (normal, locked, private; pictures included) to [uri], encrypted with [password]. */
+    fun exportBackup(uri: Uri, password: String) {
+        viewModelScope.launch {
+            val hasLocked = withContext(Dispatchers.IO) { publicStore.lockedIds().isNotEmpty() }
+            val lockKey = if (hasLocked) unlock(Space.LOCKED_NOTES, "Back up locked notes", "Confirm it's you") ?: return@launch else null
+            val hasPrivate = withContext(Dispatchers.IO) { Crypto.hasKey(app, Space.PRIVATE) && vaultStore.count() > 0 }
+            val vKey = if (hasPrivate) unlock(Space.PRIVATE, "Back up private notes", "Confirm it's you") ?: return@launch else null
+            busy = "Making the backup…"
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val pics = HashMap<String, ByteArray>()
+                    val normal = publicStore.list(false).mapNotNull { listed ->
+                        val stored = publicStore.get(listed.id) ?: return@mapNotNull null
+                        val n = if (stored.note.locked) decryptLocked(stored, lockKey!!) else stored.note
+                        n.blockImageIds.forEach { id -> app.publicImages.load(id, lockKey)?.let { pics[id] = it } }
+                        n
+                    }
+                    val private = if (vKey != null) vaultStore.all(vKey).filter { it.deleted == null } else emptyList()
+                    private.forEach { n -> n.blockImageIds.forEach { id -> app.vaultImages.load(id, vKey)?.let { pics[id] = it } } }
+                    val bytes = BackupFile.write(
+                        BackupFile.Content(
+                            normal, private, publicStore.folders(),
+                            if (vKey != null) vaultStore.folders(vKey) else emptyList(), pics,
+                        ),
+                        password.toCharArray(),
+                    )
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Can't write there")
+                    normal.size + private.size
+                }
+                say("Backup saved: $count notes")
+            } catch (e: Exception) {
+                say("Backup failed: ${e.message}")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    /** Add the notes of a backup file. Notes that are already here (same creation time and title) are skipped. */
+    fun importBackup(uri: Uri, password: String) {
+        viewModelScope.launch {
+            busy = "Opening the backup…"
+            val content = try {
+                withContext(Dispatchers.IO) {
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Can't read the file")
+                    BackupFile.read(bytes, password.toCharArray())
+                }
+            } catch (e: WrongPasswordException) {
+                busy = null; say("Wrong backup password"); return@launch
+            } catch (e: Exception) {
+                busy = null; say("Couldn't open the backup: ${e.message}"); return@launch
+            }
+            busy = null
+            val lockKey = if (content.notes.any { it.locked }) unlock(Space.LOCKED_NOTES, "Restore locked notes", "Confirm it's you") ?: return@launch else null
+            val vKey = if (content.privateNotes.isNotEmpty()) unlock(Space.PRIVATE, "Restore private notes", "Confirm it's you") ?: return@launch else null
+            busy = "Restoring…"
+            try {
+                val added = withContext(Dispatchers.IO) {
+                    fun withNewImages(n: Note, store: ImageStore, key: SecretKey?): Note {
+                        val blocks = n.blocks.map { b ->
+                            if (b !is Block.Image) b
+                            else content.images[b.id]?.let { bytes -> b.copy(id = store.save(bytes, key)) } ?: b
+                        }
+                        return n.copy(blocks = blocks, imageIds = blocks.filterIsInstance<Block.Image>().map { it.id })
+                    }
+                    var added = 0
+                    val existing = (publicStore.list(false) + publicStore.list(true)).map { it.created to it.title }.toSet()
+                    content.folders.forEach { publicStore.addFolder(it) }
+                    for (n in content.notes) {
+                        if ((n.created to n.title) in existing || (n.locked && (n.created to "") in existing)) continue
+                        val key = if (n.locked) lockKey else null
+                        val note = withNewImages(n, app.publicImages, key)
+                        val id = if (n.locked) saveLocked(note, key!!) else publicStore.save(note)
+                        Reminders.sync(app, false, id, note.reminder, false)
+                        added++
+                    }
+                    if (vKey != null) {
+                        val vExisting = vaultStore.all(vKey).map { it.created to it.title }.toSet()
+                        vaultStore.saveFolders(vKey, (vaultStore.folders(vKey) + content.privateFolders).distinct())
+                        for (n in content.privateNotes) {
+                            if ((n.created to n.title) in vExisting) continue
+                            val note = withNewImages(n.copy(locked = false), app.vaultImages, vKey)
+                            val id = vaultStore.save(note, vKey)
+                            Reminders.sync(app, true, id, note.reminder, false)
+                            added++
+                        }
+                    }
+                    added
+                }
+                if (vaultOpen) {
+                    reloadVault()
+                    vaultFolderList = withContext(Dispatchers.IO) { vaultStore.folders(vaultKey!!) }
+                }
+                say(if (added == 0) "Nothing new: those notes are already here" else "Restored $added notes")
+            } catch (e: Exception) {
+                say("Restore failed: ${e.message}")
+            } finally {
+                busy = null
+            }
+            refresh()
         }
     }
 
@@ -627,6 +1107,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sharing = false
     }
 
+    /** The system picker / camera is about to cover the app: don't lock for that. */
+    fun externalActivity() {
+        sharing = true
+    }
+
     private fun lockSensitive() {
         val s = editor
         if (s != null && !s.vault && s.note.locked) {
@@ -634,6 +1119,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             editor = null
             stack.remove(Screen.Editor)
             viewModelScope.launch { saveSession(s); s.lockKey = null; refresh() }
+            images.evictAll()
         }
         if (vaultOpen) lockVault()
     }

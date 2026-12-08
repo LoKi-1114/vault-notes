@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_header"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingStart="4dp"
+            android:text="@string/app_name"
+            android:textColor="@color/widget_text"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <ImageView
+            android:id="@+id/widget_checklist"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/widget_button"
+            android:contentDescription="New checklist"
+            android:padding="9dp"
+            android:src="@drawable/ic_widget_checklist" />
+
+        <ImageView
+            android:id="@+id/widget_new"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/widget_button"
+            android:contentDescription="New note"
+            android:padding="9dp"
+            android:src="@drawable/ic_widget_add" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="8dp"
+        android:text="No notes yet. Tap + to write one."
+        android:textColor="@color/widget_subtext"
+        android:textSize="13sp" />
+
+    <LinearLayout android:id="@+id/row0" style="@style/WidgetRow">
+        <TextView android:id="@+id/title0" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/text0" style="@style/WidgetText" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row1" style="@style/WidgetRow">
+        <TextView android:id="@+id/title1" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/text1" style="@style/WidgetText" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row2" style="@style/WidgetRow">
+        <TextView android:id="@+id/title2" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/text2" style="@style/WidgetText" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row3" style="@style/WidgetRow">
+        <TextView android:id="@+id/title3" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/text3" style="@style/WidgetText" />
+    </LinearLayout>
+</LinearLayout>

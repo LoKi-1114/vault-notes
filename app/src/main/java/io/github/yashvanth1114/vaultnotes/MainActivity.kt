@@ -1,5 +1,6 @@
 package io.github.yashvanth1114.vaultnotes
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -27,6 +28,13 @@ class MainActivity : FragmentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
+        if (savedInstanceState == null) window.decorView.post { vm.handleIntent(intent) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        window.decorView.post { vm.handleIntent(intent) }
     }
 
     override fun onStart() {

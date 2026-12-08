@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -14,11 +15,19 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextPaint
+import android.text.style.BackgroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import androidx.core.content.FileProvider
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteColors
+import io.github.yashvanth1114.vaultnotes.data.Style
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -42,7 +51,8 @@ object Exporter {
         shareDir(context).deleteRecursively()
     }
 
-    fun shareIntent(context: Context, note: Note, format: ShareFormat): Intent {
+    /** [image] returns a picture's bytes (decrypted if needed). */
+    fun shareIntent(context: Context, note: Note, format: ShareFormat, image: (Block.Image) -> ByteArray?): Intent {
         if (format == ShareFormat.MESSAGE) {
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -57,10 +67,10 @@ object Exporter {
             ShareFormat.TXT -> listOf(File(dir, "$name.txt").apply { writeText(TextFormats.plain(note)) })
             ShareFormat.MARKDOWN -> listOf(File(dir, "$name.md").apply { writeText(TextFormats.markdown(note)) })
             ShareFormat.HTML -> listOf(
-                File(dir, "$name.html").apply { writeText(TextFormats.html(note, hex(paper(note)))) },
+                File(dir, "$name.html").apply { writeText(TextFormats.html(note, hex(paper(note)), image)) },
             )
-            ShareFormat.PDF -> listOf(File(dir, "$name.pdf").also { writePdf(note, it) })
-            ShareFormat.IMAGE -> writeImages(note, dir, name)
+            ShareFormat.PDF -> listOf(File(dir, "$name.pdf").also { writePdf(note, it, image) })
+            ShareFormat.IMAGE -> writeImages(note, dir, name, image)
             ShareFormat.MESSAGE -> error("handled above")
         }
         val uris = files.map { FileProvider.getUriForFile(context, context.packageName + ".share", it) }
@@ -81,11 +91,39 @@ object Exporter {
     private fun paper(note: Note): Int = if (note.color == 0) Color.WHITE else NoteColors.get(note.color).light
     private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
 
-    /** One paragraph of the rendered note. */
-    private class Row(val layout: StaticLayout, val x: Float, val gapBefore: Float, val check: Boolean? = null)
+    /** One paragraph (text rows) or one picture of the rendered note. */
+    private sealed class Row(val gapBefore: Float)
+    private class TextRow(val layout: StaticLayout, val x: Float, gap: Float, val check: Boolean? = null) : Row(gap)
+    private class PicRow(val bitmap: Bitmap, val w: Float, val h: Float, gap: Float) : Row(gap)
 
-    /** Lays the note out [width] units wide; [u] = size of one "dp" in output units. */
-    private fun layoutNote(note: Note, width: Int, u: Float): List<Row> {
+    private fun styled(b: Block.Text, u: Float): CharSequence {
+        if (b.spans.isEmpty()) return b.text
+        val s = SpannableString(b.text)
+        for (sp in b.spans) {
+            val what: Any = when (sp.style) {
+                Style.BOLD -> StyleSpan(Typeface.BOLD)
+                Style.ITALIC -> StyleSpan(Typeface.ITALIC)
+                Style.UNDERLINE -> UnderlineSpan()
+                Style.STRIKE -> StrikethroughSpan()
+                Style.HIGHLIGHT -> BackgroundColorSpan(0xFFFFE866.toInt())
+                Style.BIG -> RelativeSizeSpan(1.35f)
+            }
+            s.setSpan(what, sp.start.coerceIn(0, b.text.length), sp.end.coerceIn(0, b.text.length), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (sp.style == Style.BIG) s.setSpan(StyleSpan(Typeface.BOLD), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return s
+    }
+
+    private fun decode(bytes: ByteArray, maxW: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxW) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /** Lays the note out [width] units wide; [u] = size of one "dp" in output units; pictures at most [maxPicH] tall. */
+    private fun layoutNote(note: Note, width: Int, u: Float, maxPicH: Float, image: (Block.Image) -> ByteArray?): List<Row> {
         val ink = 0xFF1C1B1F.toInt()
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink; textSize = 22 * u; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -102,41 +140,53 @@ object Exporter {
                 .build()
 
         val rows = ArrayList<Row>()
-        if (note.title.isNotBlank()) rows += Row(lay(note.title.trim(), titlePaint, width), 0f, 0f)
+        if (note.title.isNotBlank()) rows += TextRow(lay(note.title.trim(), titlePaint, width), 0f, 0f)
         val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(note.updated))
-        rows += Row(lay(date, datePaint, width), 0f, if (rows.isEmpty()) 0f else 4 * u)
+        rows += TextRow(lay(date, datePaint, width), 0f, if (rows.isEmpty()) 0f else 4 * u)
         val boxSpace = 28 * u
         note.blocks.forEachIndexed { i, b ->
             val gap = if (i == 0) 14 * u else if (b is Block.Check) 5 * u else 8 * u
             when (b) {
                 is Block.Text -> if (b.text.isNotEmpty() || note.blocks.size == 1) {
-                    rows += Row(lay(b.text, body, width), 0f, gap)
+                    rows += TextRow(lay(styled(b, u), body, width), 0f, gap)
                 }
-                is Block.Check -> rows += Row(lay(b.text.ifEmpty { " " }, if (b.done) done else body, (width - boxSpace).toInt()), boxSpace, gap, b.done)
+                is Block.Check -> rows += TextRow(lay(b.text.ifEmpty { " " }, if (b.done) done else body, (width - boxSpace).toInt()), boxSpace, gap, b.done)
+                is Block.Image -> {
+                    val bmp = image(b)?.let { decode(it, width) } ?: return@forEachIndexed
+                    var w = width.toFloat()
+                    var h = w * bmp.height / bmp.width.coerceAtLeast(1)
+                    if (h > maxPicH) { w *= maxPicH / h; h = maxPicH }
+                    rows += PicRow(bmp, w, h, 10 * u)
+                }
             }
         }
         return rows
     }
 
-    /** A line of a row placed on a page at [y] (top of the line). */
+    /** A line of a text row (or a whole picture, line = -1) placed on a page at [y]. */
     private class Placed(val row: Row, val line: Int, val y: Float)
     private class Page(val lines: List<Placed>, val bottom: Float)
 
-    /** Breaks rows into pages between lines. [first] = first page, later pages are [pageH] tall. */
+    /** Breaks rows into pages between lines and pictures. */
     private fun paginate(rows: List<Row>, top: Float, bottom: Float): List<Page> {
         val pages = ArrayList<Page>()
         var cur = ArrayList<Placed>()
         var y = top
+        fun place(row: Row, line: Int, h: Float) {
+            if (y + h > bottom && cur.isNotEmpty()) {
+                pages += Page(cur, y); cur = ArrayList(); y = top
+            }
+            cur += Placed(row, line, y)
+            y += h
+        }
         for (row in rows) {
             y += row.gapBefore
-            val l = row.layout
-            for (i in 0 until l.lineCount) {
-                val h = (l.getLineBottom(i) - l.getLineTop(i)).toFloat()
-                if (y + h > bottom && cur.isNotEmpty()) {
-                    pages += Page(cur, y); cur = ArrayList(); y = top
+            when (row) {
+                is TextRow -> {
+                    val l = row.layout
+                    for (i in 0 until l.lineCount) place(row, i, (l.getLineBottom(i) - l.getLineTop(i)).toFloat())
                 }
-                cur += Placed(row, i, y)
-                y += h
+                is PicRow -> place(row, -1, row.h)
             }
         }
         pages += Page(cur, y)
@@ -150,16 +200,23 @@ object Exporter {
             style = Paint.Style.STROKE; strokeWidth = 2f * u; color = Color.WHITE
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
+        val picPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         for (p in page.lines) {
-            val l = p.row.layout
+            val row = p.row
+            if (row is PicRow) {
+                canvas.drawBitmap(row.bitmap, null, RectF(left, p.y, left + row.w, p.y + row.h), picPaint)
+                continue
+            }
+            row as TextRow
+            val l = row.layout
             val lineTop = l.getLineTop(p.line).toFloat()
             val lineBottom = l.getLineBottom(p.line).toFloat()
             canvas.save()
-            canvas.translate(left + p.row.x, p.y - lineTop)
+            canvas.translate(left + row.x, p.y - lineTop)
             canvas.clipRect(0f, lineTop, l.width.toFloat(), lineBottom)
             l.draw(canvas)
             canvas.restore()
-            val checked = p.row.check
+            val checked = row.check
             if (checked != null && p.line == 0) {
                 val s = 15 * u
                 val cy = p.y + (l.getLineBaseline(0) - lineTop) - s * 0.42f
@@ -181,11 +238,11 @@ object Exporter {
 
     // ---------------------------------------------------------------- PDF (A4)
 
-    fun writePdf(note: Note, out: File) {
+    fun writePdf(note: Note, out: File, image: (Block.Image) -> ByteArray?) {
         val w = 595; val h = 842 // A4 in points
         val margin = 54f
         val u = 0.75f // 1 "dp" ≈ 0.75 pt keeps 15dp body text at ~11pt
-        val rows = layoutNote(note, (w - 2 * margin).toInt(), u)
+        val rows = layoutNote(note, (w - 2 * margin).toInt(), u, h - 2 * margin, image)
         val pages = paginate(rows, margin, h - margin)
         val doc = PdfDocument()
         try {
@@ -201,20 +258,21 @@ object Exporter {
             out.outputStream().use { doc.writeTo(it) }
         } finally {
             doc.close()
+            rows.forEach { (it as? PicRow)?.bitmap?.recycle() }
         }
     }
 
     // ---------------------------------------------------------------- image
 
     /** A phone-width PNG; a very long note becomes several images. */
-    fun writeImages(note: Note, dir: File, name: String): List<File> {
+    fun writeImages(note: Note, dir: File, name: String, image: (Block.Image) -> ByteArray?): List<File> {
         val w = 1080
         val u = 2.75f
         val margin = 64f
         val maxH = 6000f
-        val rows = layoutNote(note, (w - 2 * margin).toInt(), u)
+        val rows = layoutNote(note, (w - 2 * margin).toInt(), u, maxH - 2 * margin, image)
         val pages = paginate(rows, margin, maxH - margin)
-        return pages.mapIndexed { i, page ->
+        return try { pages.mapIndexed { i, page ->
             val h = (page.bottom + margin).toInt().coerceAtLeast(200)
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
@@ -227,6 +285,8 @@ object Exporter {
             } finally {
                 bmp.recycle()
             }
+        } } finally {
+            rows.forEach { (it as? PicRow)?.bitmap?.recycle() }
         }
     }
 }

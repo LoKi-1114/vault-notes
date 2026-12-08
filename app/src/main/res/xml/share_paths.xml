@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Only the temporary export folder is ever exposed, never the notes databases. -->
+    <!-- Only temporary folders are ever exposed, never the notes databases or pictures. -->
     <cache-path name="share" path="share/" />
+    <cache-path name="camera" path="camera/" />
 </paths>

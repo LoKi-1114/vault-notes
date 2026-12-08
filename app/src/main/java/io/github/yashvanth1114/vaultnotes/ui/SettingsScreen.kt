@@ -26,6 +26,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Wallpaper
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import io.github.yashvanth1114.vaultnotes.share.BackupFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +63,11 @@ fun SettingsScreen(vm: AppViewModel) {
     val prefs by vm.prefs.collectAsState()
     val scheme = MaterialTheme.colorScheme
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    var recoveryDialog by remember { mutableStateOf(0) } // 1 set, 2 change
+    var backupUri by remember { mutableStateOf<Uri?>(null) }
+    var restoreUri by remember { mutableStateOf<Uri?>(null) }
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { backupUri = it }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreUri = it }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -122,10 +137,58 @@ fun SettingsScreen(vm: AppViewModel) {
                 Switch(prefs.grid, onCheckedChange = { g -> vm.updatePrefs { it.copy(grid = g) } })
             }
 
+            Section("Never lose your notes")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Recovery password")
+                    Text(
+                        if (vm.recoverySet) "Set. If your screen lock is removed, it gets your private and locked notes back."
+                        else "Not set. Without it, removing your screen lock makes private and locked notes unreadable.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (vm.recoverySet) scheme.onSurfaceVariant else scheme.error,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (vm.recoverySet) TextButton(onClick = { recoveryDialog = 2 }) { Text("Change") }
+                else Button(onClick = { recoveryDialog = 1 }) { Text("Set") }
+            }
+            if (vm.recoverySet) TextButton(onClick = { recoveryDialog = 1 }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("Forgot it? Set a new one (needs your fingerprint)")
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Backup file")
+                    Text(
+                        "All notes, private and locked ones and pictures included, in one file protected by a password. " +
+                            "Save it to Google Drive or a computer: it also protects you if the phone is lost or reset.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    vm.externalActivity()
+                    val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                    createBackup.launch("Vault Notes backup $date.${BackupFile.EXTENSION}")
+                }) { Text("Back up now") }
+                OutlinedButton(onClick = { vm.externalActivity(); openBackup.launch(arrayOf("*/*")) }) { Text("Restore") }
+            }
+
             Section("Privacy")
+            Row(
+                Modifier.fillMaxWidth().clickable { vm.setHideLockedTitles(!prefs.hideLockedTitles) }.padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Hide titles of locked notes")
+                    Text("Locked notes show as “Locked note”; their titles are encrypted too.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                Switch(prefs.hideLockedTitles, onCheckedChange = { vm.setHideLockedTitles(it) })
+            }
             Text(
                 "Lock private notes and locked notes after leaving the app",
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
             listOf(0 to "Immediately", 30 to "After 30 seconds", 60 to "After 1 minute", 300 to "After 5 minutes").forEach { (s, label) ->
@@ -141,17 +204,17 @@ fun SettingsScreen(vm: AppViewModel) {
                 "How your notes are protected",
                 "• Normal notes and private notes are stored in two separate databases inside the app's private storage. " +
                     "File managers and other apps can't see them, and they are left out of phone backups.\n" +
-                    "• Private notes are encrypted (AES-256). The key is kept in your phone's secure hardware and only " +
+                    "• Private notes (and their pictures) are encrypted with AES-256. The key is kept in your phone's secure hardware and only " +
                     "released after your fingerprint or screen lock. Leaving private notes locks them again.\n" +
-                    "• A locked note's content is encrypted the same way, with its own key. Its title stays visible in the list.\n" +
+                    "• A locked note's content and pictures are encrypted the same way, with their own key.\n" +
                     "• Screenshots and the recent-apps preview are blocked while private or locked notes are open.",
             )
             Info(
-                "Important",
-                "If you remove your phone's screen lock (PIN, pattern or password), Android erases the keys, and private " +
-                    "and locked notes can no longer be opened. Adding or removing fingerprints is fine. " +
-                    "Before resetting or changing phones, move notes out of private notes or share them as files.",
-                warning = true,
+                "If you change or remove your screen lock",
+                "Changing your PIN, pattern or password, or adding fingerprints, changes nothing. " +
+                    "Removing the screen lock makes Android erase the keys: then the app asks for your recovery password, " +
+                    "and your notes open again with your new screen lock. Keep a backup file too, for a lost or reset phone.",
+                warning = !vm.recoverySet,
             )
 
             Section("About")
@@ -162,6 +225,32 @@ fun SettingsScreen(vm: AppViewModel) {
                 color = scheme.onSurfaceVariant,
             )
         }
+    }
+    when (recoveryDialog) {
+        1 -> RecoveryPasswordDialog(vm, onDismiss = { recoveryDialog = 0 })
+        2 -> PasswordDialog(
+            "Change recovery password", "Enter the current recovery password and a new one.", "Change",
+            confirmTwice = true, askOld = true,
+            onDone = { old, new -> recoveryDialog = 0; vm.changeRecovery(old, new) },
+            onDismiss = { recoveryDialog = 0 },
+        )
+    }
+    backupUri?.let { uri ->
+        PasswordDialog(
+            "Backup password",
+            "The backup file is encrypted with this password. You need it to restore. It can be your recovery password.",
+            "Back up", confirmTwice = true,
+            onDone = { _, pw -> backupUri = null; vm.exportBackup(uri, pw) },
+            onDismiss = { backupUri = null },
+        )
+    }
+    restoreUri?.let { uri ->
+        PasswordDialog(
+            "Restore backup", "Enter the password of this backup file. Notes that are already here are skipped.",
+            "Restore", confirmTwice = false,
+            onDone = { _, pw -> restoreUri = null; vm.importBackup(uri, pw) },
+            onDismiss = { restoreUri = null },
+        )
     }
 }
 

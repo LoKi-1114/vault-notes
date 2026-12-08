@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -19,14 +20,14 @@ import javax.crypto.spec.SecretKeySpec
  * Envelope scheme: every space has a random AES-256 data key (DEK). The DEK is stored on disk only
  * wrapped (AES-GCM) by a Keystore key that the secure hardware releases for a single operation after
  * a fingerprint or the screen-lock PIN/pattern/password. The unwrapped DEK lives in memory only while
- * the space is open.
+ * the space is open. If a recovery password is set, the DEK is also wrapped for recovery (see [Recovery]).
  */
-enum class Space(val alias: String, val fileName: String) {
-    LOCKED_NOTES("vaultnotes.locked.v1", "locked.key"),
-    PRIVATE("vaultnotes.private.v1", "private.key"),
+enum class Space(val alias: String, val fileName: String, val label: String) {
+    LOCKED_NOTES("vaultnotes.locked.v1", "locked.key", "locked notes"),
+    PRIVATE("vaultnotes.private.v1", "private.key", "private notes"),
 }
 
-/** The Keystore key is gone (screen lock removed, or data copied from another phone): its notes cannot be opened. */
+/** The Keystore key is gone (screen lock removed, or data copied from another phone). */
 class KeyLostException(message: String) : Exception(message)
 
 object Crypto {
@@ -34,28 +35,37 @@ object Crypto {
     private const val GCM = "AES/GCM/NoPadding"
     private const val FORMAT: Byte = 1
 
-    /** A cipher for the fingerprint prompt to authorise: decrypts the stored DEK, or wraps a new one. */
+    /** A cipher for the fingerprint prompt to authorise: decrypts the stored DEK, or wraps a (new) one. */
     class Pending internal constructor(val space: Space, val cipher: Cipher, internal val creating: Boolean)
 
-    private fun keyFile(context: Context, space: Space): File =
-        File(context.noBackupFilesDir, "keys/${space.fileName}")
+    fun keysDir(context: Context) = File(context.noBackupFilesDir, "keys")
+
+    private fun keyFile(context: Context, space: Space): File = File(keysDir(context), space.fileName)
 
     fun prepare(context: Context, space: Space): Pending {
         val file = keyFile(context, space)
+        if (!file.exists()) return prepareNew(space)
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        val key = ks.getKey(space.alias, null) as? SecretKey
+            ?: throw KeyLostException("The phone no longer has the key for your ${space.label}.")
+        val data = file.readBytes()
         val cipher = Cipher.getInstance(GCM)
-        if (file.exists()) {
-            val key = ks.getKey(space.alias, null) as? SecretKey
-                ?: throw KeyLostException("The key for these notes is missing on this phone.")
-            val data = file.readBytes()
-            try {
-                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 1, 12))
-            } catch (e: KeyPermanentlyInvalidatedException) {
-                throw KeyLostException("The screen lock was removed, so Android erased the key for these notes.")
-            }
-            return Pending(space, cipher, creating = false)
+        try {
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 1, 12))
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw KeyLostException("Android erased the key for your ${space.label} (the screen lock was removed).")
+        } catch (e: InvalidKeyException) {
+            throw KeyLostException("The key for your ${space.label} can't be used any more.")
         }
-        // First use of this space: (re)create the hardware key.
+        return Pending(space, cipher, creating = false)
+    }
+
+    /**
+     * A new hardware key and a cipher to wrap a data key with it. Used the first time a space is used, and
+     * after recovery (the recovered data key is wrapped again with a fresh key).
+     */
+    fun prepareNew(space: Space): Pending {
+        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         if (ks.containsAlias(space.alias)) ks.deleteEntry(space.alias)
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         gen.init(
@@ -72,25 +82,27 @@ object Crypto {
                 .setInvalidatedByBiometricEnrollment(false)
                 .build(),
         )
+        val cipher = Cipher.getInstance(GCM)
         cipher.init(Cipher.ENCRYPT_MODE, gen.generateKey())
         return Pending(space, cipher, creating = true)
     }
 
-    /** After the prompt succeeded with [pending]'s cipher: the space's data key. */
-    fun complete(context: Context, pending: Pending): SecretKey {
+    /**
+     * After the prompt succeeded with [pending]'s cipher: the space's data key.
+     * [existing] = a recovered data key to wrap (instead of making a new one).
+     */
+    fun complete(context: Context, pending: Pending, existing: SecretKey? = null): SecretKey {
         val file = keyFile(context, pending.space)
         return if (pending.creating) {
-            val dek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val dek = existing?.encoded ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
             val wrapped = pending.cipher.doFinal(dek)
-            file.parentFile?.mkdirs()
-            val tmp = File(file.path + ".tmp")
-            tmp.writeBytes(byteArrayOf(FORMAT) + pending.cipher.iv + wrapped)
-            if (!tmp.renameTo(file)) throw IllegalStateException("Could not store the key")
-            SecretKeySpec(dek, "AES")
+            Recovery.writeAtomic(file, byteArrayOf(FORMAT) + pending.cipher.iv + wrapped)
+            val key = SecretKeySpec(dek, "AES")
+            if (existing == null) Recovery.addRecord(keysDir(context), pending.space, key)
+            key
         } else {
             val data = file.readBytes()
-            val dek = pending.cipher.doFinal(data, 13, data.size - 13)
-            SecretKeySpec(dek, "AES")
+            SecretKeySpec(pending.cipher.doFinal(data, 13, data.size - 13), "AES")
         }
     }
 
@@ -99,6 +111,7 @@ object Crypto {
     /** Forget a space's keys (its encrypted notes must be erased too: they can never be opened again). */
     fun reset(context: Context, space: Space) {
         keyFile(context, space).delete()
+        File(keysDir(context), space.fileName.removeSuffix(".key") + ".rec").delete()
         runCatching {
             val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
             if (ks.containsAlias(space.alias)) ks.deleteEntry(space.alias)

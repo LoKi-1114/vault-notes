@@ -8,12 +8,16 @@ import android.database.sqlite.SQLiteOpenHelper
 
 /**
  * Normal notes: `databases/notes.db` in the app's internal storage (invisible to file managers).
- * A locked note keeps only its title in clear; its content is the `cipher` blob.
+ * A locked note keeps only its title (or nothing, when titles are hidden) in clear; title and content
+ * are in the encrypted `cipher` blob.
  */
-class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) {
+class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) {
 
     /** A row as stored. For a locked note [note] has no blocks and [cipher] holds them. */
     class Stored(val note: Note, val cipher: ByteArray?)
+
+    /** What reminders and the widget need, without any content. */
+    class Brief(val id: Long, val title: String, val locked: Boolean, val reminder: Long?, val preview: String)
 
     override fun onConfigure(db: SQLiteDatabase) {
         // Overwrite deleted content instead of leaving it in free pages, and no WAL file with old copies:
@@ -36,16 +40,26 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
                 folder TEXT,
                 created INTEGER NOT NULL,
                 updated INTEGER NOT NULL,
-                deleted INTEGER)""",
+                deleted INTEGER,
+                reminder INTEGER,
+                images TEXT)""",
         )
         db.execSQL("CREATE TABLE folders(name TEXT PRIMARY KEY, created INTEGER NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN reminder INTEGER")
+            db.execSQL("ALTER TABLE notes ADD COLUMN images TEXT")
+        }
+    }
+
+    private fun ids(s: String?) = s?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
+
+    private fun Cursor.longOrNull(col: String) = getColumnIndexOrThrow(col).let { if (isNull(it)) null else getLong(it) }
 
     private fun row(c: Cursor): Stored {
         val locked = c.getInt(c.getColumnIndexOrThrow("locked")) != 0
-        val deleted = c.getColumnIndexOrThrow("deleted").let { if (c.isNull(it)) null else c.getLong(it) }
         val note = Note(
             id = c.getLong(c.getColumnIndexOrThrow("id")),
             title = c.getString(c.getColumnIndexOrThrow("title")) ?: "",
@@ -55,16 +69,19 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             folder = c.getString(c.getColumnIndexOrThrow("folder")),
             created = c.getLong(c.getColumnIndexOrThrow("created")),
             updated = c.getLong(c.getColumnIndexOrThrow("updated")),
-            deleted = deleted,
+            deleted = c.longOrNull("deleted"),
             locked = locked,
+            reminder = c.longOrNull("reminder"),
+            imageIds = ids(c.getString(c.getColumnIndexOrThrow("images"))),
         )
-        val cipher = c.getColumnIndexOrThrow("cipher").let { if (c.isNull(it)) null else c.getBlob(it) }
+        val idx = c.getColumnIndex("cipher")
+        val cipher = if (idx < 0 || c.isNull(idx)) null else c.getBlob(idx)
         return Stored(note, cipher)
     }
 
     /**
      * Notes for a list. [query] matches titles, and the text of notes that are not locked
-     * (locked content is encrypted, so only its title can be searched).
+     * (locked content is encrypted, so only a visible title can be searched).
      */
     fun list(trash: Boolean, query: String = "", folder: String? = null): List<Note> {
         val where = StringBuilder(if (trash) "deleted IS NOT NULL" else "deleted IS NULL")
@@ -87,14 +104,18 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
         readableDatabase.query("notes", null, "id = ?", arrayOf(id.toString()), null, null, null)
             .use { c -> if (c.moveToFirst()) row(c) else null }
 
-    /** Insert ([Note.id] == 0) or update. For a locked note pass the encrypted blocks. Returns the id. */
-    fun save(note: Note, cipher: ByteArray? = null): Long {
+    /**
+     * Insert ([Note.id] == 0) or update. For a locked note pass the encrypted payload, and [hideTitle]
+     * to keep the title only inside it. Returns the id.
+     */
+    fun save(note: Note, cipher: ByteArray? = null, hideTitle: Boolean = false): Long {
         require(!note.locked || cipher != null) { "A locked note needs its encrypted content" }
         val v = ContentValues().apply {
-            put("title", note.title)
             if (note.locked) {
+                put("title", if (hideTitle) "" else note.title)
                 putNull("body"); putNull("plain"); put("cipher", cipher)
             } else {
+                put("title", note.title)
                 put("body", NoteCodec.blocksToJson(note.blocks)); put("plain", note.plainText); putNull("cipher")
             }
             put("locked", if (note.locked) 1 else 0)
@@ -104,6 +125,8 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             put("created", note.created)
             put("updated", note.updated)
             if (note.deleted != null) put("deleted", note.deleted) else putNull("deleted")
+            if (note.reminder != null) put("reminder", note.reminder) else putNull("reminder")
+            put("images", note.imageIds.joinToString(","))
         }
         val db = writableDatabase
         return if (note.id == 0L) db.insertOrThrow("notes", null, v)
@@ -132,6 +155,9 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     fun setFolder(ids: Collection<Long>, folder: String?) =
         setColumn(ids, ContentValues().apply { if (folder != null) put("folder", folder) else putNull("folder") })
 
+    fun setReminder(id: Long, time: Long?) =
+        setColumn(listOf(id), ContentValues().apply { if (time != null) put("reminder", time) else putNull("reminder") })
+
     fun trash(ids: Collection<Long>) =
         setColumn(ids, ContentValues().apply { put("deleted", System.currentTimeMillis()) })
 
@@ -148,16 +174,50 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
         }
     }
 
-    fun emptyTrash(olderThan: Long = Long.MAX_VALUE) {
-        writableDatabase.delete("notes", "deleted IS NOT NULL AND deleted < ?", arrayOf(olderThan.toString()))
+    /** Deletes trashed notes older than [olderThan]; returns their picture ids. */
+    fun emptyTrash(olderThan: Long = Long.MAX_VALUE): List<String> {
+        val old = readableDatabase.query(
+            "notes", arrayOf("id", "images"), "deleted IS NOT NULL AND deleted < ?", arrayOf(olderThan.toString()), null, null, null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to ids(c.getString(1))) } }
+        delete(old.map { it.first })
+        return old.flatMap { it.second }
     }
 
-    /** Locked notes can't be read once their key is lost; this removes them (Settings → reset). */
+    /** Locked notes can't be read once their key is lost; this removes them (erase choice). */
     fun deleteLocked() {
         writableDatabase.delete("notes", "locked = 1", null)
     }
 
-    // ---- folders ----
+    fun lockedIds(): List<Long> =
+        readableDatabase.rawQuery("SELECT id FROM notes WHERE locked = 1", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
+    fun allImageIds(): Set<String> =
+        readableDatabase.rawQuery("SELECT images FROM notes", null)
+            .use { c -> buildSet { while (c.moveToNext()) addAll(ids(c.getString(0))) } }
+
+    fun pendingReminders(now: Long): List<Brief> = briefs("deleted IS NULL AND reminder > $now", null)
+
+    fun brief(id: Long): Brief? = briefs("id = $id", null).firstOrNull()
+
+    /** Most recent notes for the widget (pinned first). */
+    fun recentBriefs(limit: Int): List<Brief> = briefs("deleted IS NULL", "pinned DESC, updated DESC LIMIT $limit")
+
+    private fun briefs(where: String, order: String?): List<Brief> =
+        readableDatabase.query("notes", arrayOf("id", "title", "locked", "reminder", "plain"), where, null, null, null, order)
+            .use { c ->
+                buildList {
+                    while (c.moveToNext()) add(
+                        Brief(
+                            c.getLong(0), c.getString(1) ?: "", c.getInt(2) != 0,
+                            if (c.isNull(3)) null else c.getLong(3),
+                            (c.getString(4) ?: "").trim().take(200),
+                        ),
+                    )
+                }
+            }
+
+    // ---- folders
 
     fun folders(): List<String> {
         val names = LinkedHashSet<String>()
@@ -209,6 +269,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     private companion object {
         val COLS_NO_CIPHER = arrayOf(
             "id", "title", "body", "locked", "color", "pinned", "folder", "created", "updated", "deleted",
+            "reminder", "images",
         )
     }
 }

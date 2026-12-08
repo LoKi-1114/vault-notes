@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Vault Notes</string>
+    <string name="widget_description">Your latest notes and quick buttons for a new note</string>
 </resources>

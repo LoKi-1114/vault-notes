@@ -32,6 +32,8 @@ data class Prefs(
     val sort: SortOrder = SortOrder.EDITED,
     /** Seconds the app may be in the background before private notes / an open locked note close. */
     val autoLockSeconds: Int = 30,
+    /** Locked notes show "Locked note" in the list; their titles are encrypted too. */
+    val hideLockedTitles: Boolean = false,
 )
 
 class Settings(context: Context) {
@@ -45,6 +47,7 @@ class Settings(context: Context) {
         grid = sp.getBoolean("grid", true),
         sort = enumOr(sp.getString("sort", null), SortOrder.EDITED),
         autoLockSeconds = sp.getInt("autoLock", 30),
+        hideLockedTitles = sp.getBoolean("hideLockedTitles", false),
     )
 
     fun update(change: (Prefs) -> Prefs) {
@@ -55,6 +58,7 @@ class Settings(context: Context) {
             .putBoolean("grid", p.grid)
             .putString("sort", p.sort.name)
             .putInt("autoLock", p.autoLockSeconds)
+            .putBoolean("hideLockedTitles", p.hideLockedTitles)
             .apply()
         state.value = p
     }

@@ -22,11 +22,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.yashvanth1114.vaultnotes.security.Space
 import io.github.yashvanth1114.vaultnotes.ui.theme.VaultTheme
 
 @Composable
@@ -63,15 +64,15 @@ fun AppRoot(vm: AppViewModel) {
         }
 
         vm.keyLost?.let { space ->
-            val what = if (space == Space.PRIVATE) "private notes" else "locked notes"
             AlertDialog(
                 onDismissRequest = { vm.keyLost = null },
-                title = { Text("Can't open $what") },
+                title = { Text("Can't open your ${space.label}") },
                 text = {
                     Text(
-                        "Android erased the key that protects your $what (this happens when the phone's screen lock " +
-                            "is removed). They can't be decrypted any more, by anyone.\n\n" +
-                            "Erase them so you can start using $what again?",
+                        "Android erased the key that protects your ${space.label} (this happens when the phone's screen lock " +
+                            "is removed), and no recovery password was set for them. They can't be decrypted any more, by anyone.\n\n" +
+                            "If you have a backup file, you can restore them from it (Settings → Restore). " +
+                            "Erase the unreadable ones so you can use ${space.label} again?",
                     )
                 },
                 confirmButton = {
@@ -80,5 +81,32 @@ fun AppRoot(vm: AppViewModel) {
                 dismissButton = { TextButton(onClick = { vm.keyLost = null }) { Text("Not now") } },
             )
         }
+        vm.recoveryFor?.let { space ->
+            RecoverDialog(
+                space,
+                onRecover = { vm.recover(space, it) },
+                onForgot = { vm.recoveryFor = null; vm.keyLost = space },
+                onDismiss = { vm.recoveryFor = null },
+            )
+        }
+        var settingRecovery by remember { mutableStateOf(false) }
+        if (vm.suggestRecovery && !settingRecovery) {
+            SuggestRecoveryDialog(onSet = { settingRecovery = true }, onDismiss = { vm.suggestRecovery = false })
+        }
+        if (settingRecovery) RecoveryPasswordDialog(vm, onDismiss = { settingRecovery = false; vm.suggestRecovery = false })
+        vm.busy?.let { BusyDialog(it) }
     }
+}
+
+@Composable
+fun RecoveryPasswordDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    PasswordDialog(
+        title = "Recovery password",
+        message = "Used only if your screen lock is ever removed and Android erases the keys of your private and locked notes. " +
+            "Pick something long that you won't forget, and write it down. It can't be reset.",
+        confirm = "Set",
+        confirmTwice = true,
+        onDone = { _, pw -> onDismiss(); vm.setupRecovery(pw) },
+        onDismiss = onDismiss,
+    )
 }
