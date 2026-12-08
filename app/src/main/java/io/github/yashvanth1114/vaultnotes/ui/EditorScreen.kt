@@ -230,8 +230,10 @@ private class EditorState(note: Note) {
     private fun restore(s: Snap) {
         current = s
         title = TextFieldValue(s.title, TextRange(s.title.length))
-        load(s.blocks, null, 0)
-        focused = -1
+        // Keep the keyboard where it was (end of the same block), instead of dropping focus.
+        val f = focused.takeIf { it in s.blocks.indices && s.blocks[it] !is Block.Image }
+        load(s.blocks, f, Int.MAX_VALUE)
+        if (f == null) focused = -1
         lastChange = 0
         historyVersion++
     }
@@ -306,9 +308,12 @@ fun EditorScreen(vm: AppViewModel) {
     }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    // New notes open with the keyboard in the body.
+    // New notes open with the keyboard in the title (Enter there moves on to the body).
     LaunchedEffect(session) {
-        if (session.isNew) state.focusRequest = state.blocks.firstOrNull()?.key
+        if (session.isNew) {
+            withFrameNanos { }
+            runCatching { titleFocus.requestFocus() }
+        }
     }
     LaunchedEffect(state.focusRequest) {
         val key = state.focusRequest ?: return@LaunchedEffect

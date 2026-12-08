@@ -407,6 +407,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 recoveryFor = null
                 say("Recovered. Your ${space.label} are safe and use your current screen lock now.")
                 if (space == Space.PRIVATE) enterVault(key, null)
+                if (space == Space.LOCKED_NOTES) openAfterRecovery?.let { openLocked(it, key) }
+                openAfterRecovery = null
             } catch (e: Exception) {
                 say("Couldn't save the key: ${e.message}")
             }
@@ -804,11 +806,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val key = unlock(Space.LOCKED_NOTES, "Open locked note", stored.note.title.ifBlank { "Confirm it's you" })
-                ?: return@launch
+                ?: run {
+                    // Key lost: open this note straight after the recovery password brings the key back.
+                    if (recoveryFor == Space.LOCKED_NOTES) openAfterRecovery = stored
+                    return@launch
+                }
+            openLocked(stored, key)
+        }
+    }
+
+    /** A locked note to open as soon as its key is recovered. */
+    private var openAfterRecovery: PublicStore.Stored? = null
+
+    private suspend fun openLocked(stored: PublicStore.Stored, key: SecretKey) {
+        run {
             val full = try {
                 withContext(Dispatchers.IO) { decryptLocked(stored, key) }
             } catch (e: Exception) {
-                say("This note couldn't be decrypted"); return@launch
+                say("This note couldn't be decrypted"); return
             }
             editor = EditorSession(false, full, key)
             push(Screen.Editor)
