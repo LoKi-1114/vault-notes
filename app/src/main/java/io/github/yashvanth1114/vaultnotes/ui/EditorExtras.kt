@@ -36,6 +36,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -140,6 +141,15 @@ fun ReminderDialog(initial: Long?, onPick: (Long) -> Unit, onRemove: (() -> Unit
     val timeState = rememberTimePickerState(
         start.get(Calendar.HOUR_OF_DAY), start.get(Calendar.MINUTE), DateFormat.is24HourFormat(ctx),
     )
+    // Checked again whenever the app comes back, e.g. after "Allow exact alarms" in Android's settings.
+    var exact by remember { mutableStateOf(Reminders.canBeExact(ctx)) }
+    fun notifying() = ctx.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+    var notifications by remember { mutableStateOf(notifying()) }
+    LifecycleResumeEffect(Unit) {
+        exact = Reminders.canBeExact(ctx)
+        notifications = notifying()
+        onPauseOrDispose { }
+    }
     if (step == 0) {
         DatePickerDialog(
             onDismissRequest = onDismiss,
@@ -158,7 +168,19 @@ fun ReminderDialog(initial: Long?, onPick: (Long) -> Unit, onRemove: (() -> Unit
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     TimePicker(timeState)
-                    if (!Reminders.canBeExact(ctx)) {
+                    if (!notifications) {
+                        Text(
+                            "Notifications are off for Vault Notes, so reminders can't show.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        TextButton(onClick = {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
+                            )
+                        }) { Text("Turn on notifications") }
+                    }
+                    if (!exact) {
                         Text(
                             "Reminders may come a few minutes late until you allow exact alarms.",
                             style = MaterialTheme.typography.bodySmall,

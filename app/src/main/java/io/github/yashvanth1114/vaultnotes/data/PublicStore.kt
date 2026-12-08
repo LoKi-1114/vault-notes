@@ -17,7 +17,10 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     class Stored(val note: Note, val cipher: ByteArray?)
 
     /** What reminders and the widget need, without any content. */
-    class Brief(val id: Long, val title: String, val locked: Boolean, val reminder: Long?, val preview: String)
+    class Brief(
+        val id: Long, val title: String, val locked: Boolean, val reminder: Long?, val preview: String,
+        val hasPictures: Boolean = false,
+    )
 
     override fun onConfigure(db: SQLiteDatabase) {
         // Overwrite deleted content instead of leaving it in free pages, and no WAL file with old copies:
@@ -204,7 +207,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     fun recentBriefs(limit: Int): List<Brief> = briefs("deleted IS NULL", "pinned DESC, updated DESC LIMIT $limit")
 
     private fun briefs(where: String, order: String?): List<Brief> =
-        readableDatabase.query("notes", arrayOf("id", "title", "locked", "reminder", "plain"), where, null, null, null, order)
+        readableDatabase.query("notes", arrayOf("id", "title", "locked", "reminder", "plain", "images"), where, null, null, null, order)
             .use { c ->
                 buildList {
                     while (c.moveToNext()) add(
@@ -212,6 +215,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
                             c.getLong(0), c.getString(1) ?: "", c.getInt(2) != 0,
                             if (c.isNull(3)) null else c.getLong(3),
                             (c.getString(4) ?: "").trim().take(200),
+                            !c.getString(5).isNullOrBlank(),
                         ),
                     )
                 }

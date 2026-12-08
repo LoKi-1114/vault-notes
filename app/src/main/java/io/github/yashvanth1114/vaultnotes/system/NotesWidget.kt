@@ -76,7 +76,9 @@ class NotesWidget : AppWidgetProvider() {
                     else -> n.preview.lineSequence().firstOrNull { it.isNotBlank() } ?: "Empty note"
                 }
                 views.setTextViewText(title, t)
-                val preview = if (n.locked) "" else if (n.title.isNotBlank()) n.preview else n.preview.lines().drop(1).joinToString(" ").trim()
+                val words = if (n.locked) "" else if (n.title.isNotBlank()) n.preview else n.preview.lines().drop(1).joinToString(" ").trim()
+                // A note that is only pictures would otherwise show a bare title.
+                val preview = if (words.isBlank() && !n.locked && n.hasPictures) "🖼 Picture" else words
                 views.setTextViewText(text, preview)
                 views.setViewVisibility(text, if (preview.isBlank()) View.GONE else View.VISIBLE)
                 views.setOnClickPendingIntent(row, activity(context, Reminders.ACTION_OPEN, 100 + i, n.id))
