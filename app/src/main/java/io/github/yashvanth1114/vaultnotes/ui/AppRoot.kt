@@ -84,9 +84,11 @@ fun AppRoot(vm: AppViewModel) {
         vm.recoveryFor?.let { space ->
             RecoverDialog(
                 space,
+                error = vm.recoverError,
                 onRecover = { vm.recover(space, it) },
+                onTyped = { vm.recoverError = null },
                 onForgot = { vm.recoveryFor = null; vm.keyLost = space },
-                onDismiss = { vm.recoveryFor = null },
+                onDismiss = { vm.recoveryFor = null; vm.recoverError = null },
             )
         }
         var settingRecovery by remember { mutableStateOf(false) }

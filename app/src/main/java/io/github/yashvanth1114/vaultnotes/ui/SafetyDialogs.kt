@@ -87,7 +87,14 @@ fun PasswordDialog(
 
 /** A key was erased (screen lock removed) but can be recovered. */
 @Composable
-fun RecoverDialog(space: Space, onRecover: (String) -> Unit, onForgot: () -> Unit, onDismiss: () -> Unit) {
+fun RecoverDialog(
+    space: Space,
+    error: String?,
+    onRecover: (String) -> Unit,
+    onTyped: () -> Unit,
+    onForgot: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     var pw by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -101,7 +108,12 @@ fun RecoverDialog(space: Space, onRecover: (String) -> Unit, onForgot: () -> Uni
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
-                PasswordField(pw, "Recovery password", { pw = it })
+                PasswordField(pw, "Recovery password", { pw = it; onTyped() })
+                // Shown in the dialog: a snackbar would sit behind it, dimmed.
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
         confirmButton = { TextButton(onClick = { onRecover(pw) }, enabled = pw.isNotEmpty()) { Text("Recover") } },

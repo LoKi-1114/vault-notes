@@ -125,6 +125,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var keyLost by mutableStateOf<Space?>(null)
     /** A key is gone but a recovery record exists: ask for the recovery password. */
     var recoveryFor by mutableStateOf<Space?>(null)
+    /** Error shown inside the recover dialog. */
+    var recoverError by mutableStateOf<String?>(null)
     /** Suggest setting a recovery password (shown after a protected space is first used). */
     var suggestRecovery by mutableStateOf(false)
     var recoverySet by mutableStateOf(Recovery.isSet(keysDir))
@@ -389,11 +391,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { Recovery.recover(keysDir, space, password.toCharArray()) }
             } catch (e: WrongPasswordException) {
                 busy = null
-                say("Wrong recovery password")
+                recoverError = "Wrong recovery password. Check it and try again."
                 return@launch
             } catch (e: Exception) {
                 busy = null
-                say("Couldn't recover: ${e.message}")
+                recoverError = "Couldn't recover: ${e.message}"
                 return@launch
             }
             busy = null
