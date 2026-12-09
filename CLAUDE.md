@@ -172,15 +172,27 @@ Saw the list screen stay black for screenshots once after a dialog was dismissed
   (notes.db 2, vault.db 2). APK `Downloads/VaultNotes-0.2.2.apk` (3.7 MB), cert same as 0.2.1. 100 JVM tests pass.
 - Emulator used: Phone_API_36_Test (user allowed it for this job). Test PIN removed, app uninstalled, emulator killed.
 
+## Session 6 (2026-12-09) — version 0.2.3 (code 5): formatting kept when text comes in or goes out
+- **Shared text keeps formatting**: `share/RichText.kt` maps Android spans → `Style` (StyleSpan bold/italic,
+  UnderlineSpan exact class and not composing, StrikethroughSpan, BackgroundColorSpan not white/transparent →
+  highlight, RelativeSizeSpan ≥ 1.15 / AbsoluteSizeSpan large → big; URLSpan ignored). `RichText.incoming(EXTRA_TEXT,
+  EXTRA_HTML_TEXT)`: spans of the CharSequence first, else HTML (Html.fromHtml) put onto the plain text with
+  `SpanOps.alignTo` (same characters apart from whitespace, else ignored). `TextImport.toNote(..., spans)` keeps spans
+  through CRLF normalising, trimming, title line and checklist splitting (title and checklist items stay plain).
+  Only for text shares; .txt files and pictures have no styling. Picture captions still plain.
+- **Copy/paste keeps formatting** (`ui/EditorScreen.kt` `StyledClipboard`, provided as `LocalClipboard` around the
+  editor Scaffold; Compose 1.8 text fields use `Clipboard`, not ClipboardManager): copy from a text block with styles
+  → `ClipData.newHtmlText(spanned, html)` (other apps get it too); paste: `getClipEntry` notes the clip's styles in
+  `state.pasted`, `onTextChanged` finds the piece with `SpanOps.insertedAt` and applies its spans instead of the
+  typing styles. Checklist items and the title stay plain.
+- Tests: `RichImportTest` (6); 106 JVM tests pass. NOT tested on a device/emulator (user didn't OK the emulator).
+- Repo made PUBLIC this session at the user's request; local clone and APKs deleted afterwards (clone again to work).
+
 ## Pick up here
-0000. 0.2.2 is in Downloads; the user installs it over 0.2.1. Ask how the cursor, scroll bars, pin and sort feel.
-     Commits of session 5 are LOCAL ONLY until the user says to push (then also maybe a GitHub release v0.2.2).
-     OPEN QUESTION from the user: keep bold/underline/highlight when sharing from their phone's notes app (iQOO Notes).
-     Now `AppViewModel` line ~229 does `getCharSequenceExtra(EXTRA_TEXT)?.toString()`, which drops any styling. Plan
-     if they want it: read spans from the CharSequence (StyleSpan bold/italic, UnderlineSpan, StrikethroughSpan,
-     BackgroundColorSpan → highlight, RelativeSizeSpan → big) and EXTRA_HTML_TEXT (Html.fromHtml → same spans), map
-     to `Block.Text.spans`; plus "paste keeps formatting" from ClipData htmlText/Spanned. Works only if iQOO sends
-     styled text or HTML; the .txt file / image shares have no styling at all.
+00000. 0.2.3 is on the GitHub release v0.2.3 (installs over 0.2.1/0.2.2, keeps notes). Ask the user whether sharing
+     from iQOO Notes now keeps bold/underline/highlight (only works if iQOO sends styled text or HTML; if it doesn't,
+     nothing can be done for shares) and whether copy/paste inside the app keeps formatting.
+0000. Ask how the 0.2.2 changes feel: cursor, scroll bars, pin mark, separate private sort.
 000. Give the user VaultNotes-0.2.1.apk (install over the old one, notes kept). Ask how it goes on the phone.
 00. Ask the user how 0.2.0 went on the phone: share from iQOO Notes (text, .txt, image), emoji kept?, search
     (brackets, typos, highlights, Korean K-drama list). If saved .txt emoji are still wrong, get a sample file and look at the bytes.

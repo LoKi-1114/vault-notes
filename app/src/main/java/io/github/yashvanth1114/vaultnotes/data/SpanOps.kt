@@ -29,6 +29,50 @@ object SpanOps {
             if (e > s) Span(s - start, e - start, it.style) else null
         }
 
+    /**
+     * [spans] of [from] put onto [to], which has the same characters apart from spaces and line breaks
+     * (HTML and plain versions of the same text). Null when the texts differ in anything else.
+     */
+    fun alignTo(from: String, spans: List<Span>, to: String): List<Span>? {
+        val fi = from.indices.filter { !from[it].isWhitespace() }
+        val ti = to.indices.filter { !to[it].isWhitespace() }
+        if (fi.size != ti.size || fi.indices.any { from[fi[it]] != to[ti[it]] }) return null
+        fun firstAtOrAfter(p: Int): Int { var lo = 0; var hi = fi.size; while (lo < hi) { val m = (lo + hi) / 2; if (fi[m] < p) lo = m + 1 else hi = m }; return lo }
+        val out = spans.mapNotNull { sp ->
+            val a = firstAtOrAfter(sp.start)
+            val b = firstAtOrAfter(sp.end)
+            if (b <= a) null else Span(ti[a], ti[b - 1] + 1, sp.style)
+        }
+        return clean(out, to.length)
+    }
+
+    /**
+     * Where [piece] went in when the text changed from [old] to [new] by putting it in (in place of a selection,
+     * or at the cursor); null when the change was anything else.
+     */
+    fun insertedAt(old: String, new: String, piece: String): Int? {
+        if (piece.isEmpty() || new.length < piece.length) return null
+        var prefix = 0
+        val maxPrefix = minOf(old.length, new.length)
+        while (prefix < maxPrefix && old[prefix] == new[prefix]) prefix++
+        var suffix = 0
+        while (suffix < old.length - prefix && suffix < new.length - prefix &&
+            old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+        ) suffix++
+        val changedEnd = new.length - suffix
+        // new = old[0, at) + piece + end of old. The diff can put the change point elsewhere when the piece
+        // starts/ends like the text around it, so try every place the piece could sit that covers the change.
+        for (at in maxOf(0, changedEnd - piece.length)..minOf(prefix, new.length - piece.length)) {
+            val tail = new.length - at - piece.length
+            if (at + tail <= old.length &&
+                new.regionMatches(at, piece, 0, piece.length) &&
+                old.regionMatches(0, new, 0, at) &&
+                old.regionMatches(old.length - tail, new, at + piece.length, tail)
+            ) return at
+        }
+        return null
+    }
+
     /** Styles in effect at a cursor position (the character before it, like most editors). */
     fun stylesAt(spans: List<Span>, pos: Int): Set<Style> =
         spans.filter { if (pos == 0) it.start == 0 && it.end > 0 else it.start < pos && it.end >= pos }.map { it.style }.toSet()

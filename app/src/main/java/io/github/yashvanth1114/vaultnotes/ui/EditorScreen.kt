@@ -1,8 +1,14 @@
 package io.github.yashvanth1114.vaultnotes.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import io.github.yashvanth1114.vaultnotes.share.RichText
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -193,6 +199,16 @@ private class EditorState(note: Note) {
     var typing by mutableStateOf(emptySet<Style>())
     /** The link the cursor was put on by a tap: shows Open / Copy / Share. */
     var link by mutableStateOf<Links.Link?>(null)
+    /** Styled text the editor last read from the clipboard for a paste (its styles go onto the pasted text). */
+    var pasted: RichText.Styled? = null
+
+    /** The selected part of the focused text block with its styles, when its text is [copied]. */
+    fun selectedStyled(copied: String): RichText.Styled? {
+        val b = blocks.getOrNull(focused)?.takeIf { it.source is Block.Text && it.hasFocus } ?: return null
+        val sel = b.value.selection
+        if (sel.collapsed || b.value.text.substring(sel.min, sel.max) != copied) return null
+        return RichText.Styled(copied, SpanOps.slice(b.spans, sel.min, sel.max))
+    }
     private var nextKey = 0L
 
     // undo / redo, each step with the cursor before and after it
@@ -464,6 +480,9 @@ fun EditorScreen(vm: AppViewModel) {
         push(true)
     }
 
+    val baseClipboard = LocalClipboard.current
+    val clipboard = remember(state, baseClipboard) { StyledClipboard(baseClipboard, state) }
+    CompositionLocalProvider(LocalClipboard provides clipboard) {
     Scaffold(
         containerColor = bg,
         topBar = {
@@ -720,6 +739,7 @@ fun EditorScreen(vm: AppViewModel) {
         VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd))
         }
     }
+    }
 
     if (colorSheet) ColorSheet(note.color, onPick = { c -> vm.editDraft { it.copy(color = c) }; colorSheet = false }, onDismiss = { colorSheet = false })
     if (folderDialog) FolderPickerDialog(
@@ -874,9 +894,45 @@ private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Bo
     if (v.text.length == old.text.length + 1 && v.selection.collapsed && v.selection.start > 0 && v.text[v.selection.start - 1] == '\n') {
         ListOps.afterEnter(v.text, v.selection.start)?.let { r -> nv = TextFieldValue(r.text, TextRange(r.cursor)) }
     }
-    b.spans = SpanOps.adjust(b.spans, old.text, nv.text, state.typing)
+    // A paste of styled text (from Vault Notes or another app) keeps its own styles.
+    val paste = state.pasted?.let { p -> SpanOps.insertedAt(old.text, nv.text, p.text)?.let { at -> p to at } }
+    state.pasted = null
+    if (paste != null) {
+        b.spans = SpanOps.clean(SpanOps.adjust(b.spans, old.text, nv.text, emptySet()) + SpanOps.shift(paste.first.spans, paste.second), nv.text.length)
+    } else b.spans = SpanOps.adjust(b.spans, old.text, nv.text, state.typing)
     b.value = nv
     return true
+}
+
+/**
+ * Compose's clipboard with styles: copying from a text block also puts the bold / highlight… on the clipboard
+ * (as styled text and HTML, so other apps get it too); a paste notes the clipboard's styles for [onTextChanged].
+ */
+private class StyledClipboard(private val base: Clipboard, private val state: EditorState) : Clipboard {
+    override val nativeClipboard get() = base.nativeClipboard
+
+    override suspend fun getClipEntry(): ClipEntry? {
+        val entry = base.getClipEntry()
+        state.pasted = try {
+            entry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                ?.let { RichText.incoming(it.text, it.htmlText) }
+                ?.takeIf { it.spans.isNotEmpty() && it.text.length > 0 }
+        } catch (e: Exception) { null }
+        return entry
+    }
+
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        val data = clipEntry?.clipData
+        val copied = data?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()
+        val styled = copied?.let { state.selectedStyled(it) }?.takeIf { it.spans.isNotEmpty() }
+        if (styled == null) { base.setClipEntry(clipEntry); return }
+        val rich = ClipData.newHtmlText(
+            data.description.label ?: "Note text",
+            RichText.toSpanned(styled.text, styled.spans),
+            RichText.toHtml(styled.text, styled.spans),
+        )
+        base.setClipEntry(ClipEntry(rich))
+    }
 }
 
 @Composable

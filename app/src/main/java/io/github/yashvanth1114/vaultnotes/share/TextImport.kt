@@ -2,6 +2,8 @@ package io.github.yashvanth1114.vaultnotes.share
 
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.Note
+import io.github.yashvanth1114.vaultnotes.data.Span
+import io.github.yashvanth1114.vaultnotes.data.SpanOps
 
 /**
  * Turning shared text and .txt files (for example from the phone's own notes app) into notes,
@@ -178,15 +180,29 @@ object TextImport {
     /**
      * A note from shared text. The first line becomes the title when it is short and more text follows
      * (or [subject] is used when given and the text does not start with it). Lines that look like checklist
-     * items (☐ / ☑ / [ ] / [x]) become checklist items.
+     * items (☐ / ☑ / [ ] / [x]) become checklist items. [spans] = bold / underline / highlight… of [raw]
+     * (from styled shared text); they stay on the body text (the title and checklist items are plain).
      */
-    fun toNote(raw: String, subject: String? = null, fileName: String? = null, now: Long = System.currentTimeMillis()): Note {
-        val text = raw.replace("\r\n", "\n").replace('\r', '\n').trim('\n', ' ', '﻿')
-        val lines = text.split('\n')
+    fun toNote(
+        raw: String,
+        subject: String? = null,
+        fileName: String? = null,
+        now: Long = System.currentTimeMillis(),
+        spans: List<Span> = emptyList(),
+    ): Note {
+        val (norm, normSpans) = normalizeNewlines(raw, spans)
+        val trimChars = charArrayOf('\n', ' ', '﻿')
+        val lead = norm.length - norm.trimStart(*trimChars).length
+        val text = norm.trim(*trimChars)
+        val tSpans = SpanOps.slice(normSpans, lead, lead + text.length)
+        // lines with their start offsets in text
+        val lines = ArrayList<Pair<Int, String>>()
+        var at = 0
+        for (l in text.split('\n')) { lines += at to l; at += l.length + 1 }
         var title = ""
-        var body = lines
+        var body: List<Pair<Int, String>> = lines
         val subj = subject?.trim().orEmpty()
-        val first = lines.firstOrNull()?.trim().orEmpty()
+        val first = lines.firstOrNull()?.second?.trim().orEmpty()
         when {
             subj.isNotEmpty() && !first.equals(subj, ignoreCase = true) -> title = subj
             subj.isNotEmpty() -> { title = first; body = lines.drop(1) }
@@ -196,8 +212,23 @@ object TextImport {
             text.isEmpty() && fileName != null -> title = fileName
         }
         if (title.isEmpty() && fileName != null && body.size <= 1 && first.length > 80) title = fileName
-        while (body.isNotEmpty() && body.first().isBlank()) body = body.drop(1)
-        return Note(title = title, blocks = toBlocks(body), created = now, updated = now)
+        while (body.isNotEmpty() && body.first().second.isBlank()) body = body.drop(1)
+        return Note(title = title, blocks = blocksOf(text, body, tSpans), created = now, updated = now)
+    }
+
+    /** CR LF and lone CR become LF; [spans] move with the text. */
+    internal fun normalizeNewlines(raw: String, spans: List<Span>): Pair<String, List<Span>> {
+        if ('\r' !in raw) return raw to spans
+        val sb = StringBuilder(raw.length)
+        val map = IntArray(raw.length + 1) // old offset -> new offset
+        for (i in raw.indices) {
+            map[i] = sb.length
+            val c = raw[i]
+            if (c == '\r') { if (i + 1 >= raw.length || raw[i + 1] != '\n') sb.append('\n') } else sb.append(c)
+        }
+        map[raw.length] = sb.length
+        val out = spans.map { Span(map[it.start.coerceIn(0, raw.length)], map[it.end.coerceIn(0, raw.length)], it.style) }
+        return sb.toString() to SpanOps.clean(out, sb.length)
     }
 
     private fun isCheckLine(line: String) = check(line) != null
@@ -211,18 +242,33 @@ object TextImport {
     }
 
     fun toBlocks(lines: List<String>): List<Block> {
+        val text = lines.joinToString("\n")
+        val withStarts = ArrayList<Pair<Int, String>>()
+        var at = 0
+        for (l in lines) { withStarts += at to l; at += l.length + 1 }
+        return blocksOf(text, withStarts, emptyList())
+    }
+
+    /** Blocks from [lines] (start offset in [text], line); text blocks get their part of [spans]. */
+    private fun blocksOf(text: String, lines: List<Pair<Int, String>>, spans: List<Span>): List<Block> {
         val out = ArrayList<Block>()
-        val text = ArrayList<String>()
+        var from = -1
+        var to = -1
         fun flush() {
-            if (text.isNotEmpty()) {
-                out += Block.Text(text.joinToString("\n").trimEnd('\n')); text.clear()
+            if (from >= 0) {
+                val t = text.substring(from, to).trimEnd('\n')
+                out += Block.Text(t, SpanOps.clean(SpanOps.slice(spans, from, from + t.length), t.length))
+                from = -1
             }
         }
-        for (l in lines) {
+        for ((start, l) in lines) {
             val c = check(l)
             if (c != null) {
                 flush(); out += Block.Check(c.second, c.first)
-            } else text += l
+            } else {
+                if (from < 0) from = start
+                to = start + l.length
+            }
         }
         flush()
         return out.ifEmpty { listOf(Block.Text("")) }

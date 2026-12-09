@@ -3,6 +3,7 @@ package io.github.yashvanth1114.vaultnotes.ui
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import io.github.yashvanth1114.vaultnotes.share.RichText
 import io.github.yashvanth1114.vaultnotes.share.TextImport
 import android.provider.OpenableColumns
 import android.graphics.BitmapFactory
@@ -226,7 +227,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Something shared to the app (text, .txt files, pictures): each becomes a normal note. */
     private fun receiveShare(intent: Intent) {
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        // Keep bold / italic / underline / highlight… when the other app sends styled text or HTML.
+        val styled = RichText.incoming(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_HTML_TEXT))
+        val text = styled?.text
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
         val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
@@ -237,7 +240,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (uris.isEmpty()) {
             if (text.isNullOrBlank()) { say("Nothing to import"); return }
             // One shared note: open it so it can be checked; it is saved like any new note.
-            val note = TextImport.toNote(text, subject).copy(folder = folder)
+            val note = TextImport.toNote(text, subject, spans = styled?.spans.orEmpty()).copy(folder = folder)
             editor = EditorSession(false, note, null)
             push(Screen.Editor)
             return
