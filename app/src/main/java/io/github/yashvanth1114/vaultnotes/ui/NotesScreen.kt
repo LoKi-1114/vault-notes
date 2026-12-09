@@ -213,10 +213,15 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                             )
                         }
                         DropdownMenu(sortMenu, { sortMenu = false }) {
+                            // Normal and private notes each keep their own order.
+                            val current = if (vault) prefs.vaultSort else prefs.sort
                             SortOrder.entries.forEach { s ->
                                 DropdownMenuItem(
-                                    text = { Text(s.label, fontWeight = if (s == prefs.sort) FontWeight.Bold else null) },
-                                    onClick = { sortMenu = false; vm.updatePrefs { it.copy(sort = s) } },
+                                    text = { Text(s.label, fontWeight = if (s == current) FontWeight.Bold else null) },
+                                    onClick = {
+                                        sortMenu = false
+                                        vm.updatePrefs { if (vault) it.copy(vaultSort = s) else it.copy(sort = s) }
+                                    },
                                 )
                             }
                         }
@@ -405,6 +410,7 @@ private fun NotesGrid(
         lastPinned = pinnedIds
     }
     androidx.compose.runtime.LaunchedEffect(query) { if (query.isNotBlank()) gridState.scrollToItem(0) }
+    Box(Modifier.fillMaxSize()) {
     LazyVerticalStaggeredGrid(
         state = gridState,
         columns = StaggeredGridCells.Fixed(if (grid) 2 else 1),
@@ -423,6 +429,9 @@ private fun NotesGrid(
         items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Others")
         items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
+    }
+    // In the 12 dp gap at the right of the cards, so it never covers a note.
+    VerticalScrollbar(rememberScrollbarAdapter(gridState), Modifier.align(Alignment.CenterEnd))
     }
 }
 

@@ -122,6 +122,23 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.core.content.FileProvider
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import io.github.yashvanth1114.vaultnotes.data.Caret
+import io.github.yashvanth1114.vaultnotes.data.EditHistory
+import io.github.yashvanth1114.vaultnotes.data.fitTo
+import io.github.yashvanth1114.vaultnotes.data.keptSelection
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.BlockOps
 import io.github.yashvanth1114.vaultnotes.data.ListOps
@@ -145,9 +162,15 @@ private class UiBlock(val key: Long, val source: Block, value: TextFieldValue, d
     var done by mutableStateOf(done)
     var spans by mutableStateOf(spans)
     val focus = FocusRequester()
+    /** Set by the field: where its text is laid out, so a tap or the cursor can be found on screen. */
+    var layout: TextLayoutResult? = null
+    var coords: LayoutCoordinates? = null
+    var hasFocus by mutableStateOf(false)
     val text: String get() = if (isCheck) value.text.removePrefix(ZW.toString()) else value.text
     /** Cursor position in [text]. */
     val cursor: Int get() = if (isCheck) (value.selection.start - 1).coerceAtLeast(0) else value.selection.start
+    /** Selection end in [text]. */
+    val selectionEnd: Int get() = if (isCheck) (value.selection.end - 1).coerceAtLeast(0) else value.selection.end
 
     fun toBlock(): Block = when (source) {
         is Block.Image -> source
@@ -160,40 +183,49 @@ private data class Snap(val title: String, val blocks: List<Block>)
 
 private class EditorState(note: Note) {
     var title by mutableStateOf(TextFieldValue(note.title))
+    var titleFocused = false
     val blocks = mutableStateListOf<UiBlock>()
     var focused by mutableIntStateOf(-1)
     var focusRequest by mutableStateOf<Long?>(null)
+    /** Asks the screen to put the keyboard in the title. */
+    var titleFocusRequest by mutableIntStateOf(0)
     /** Styles for the next typed characters (follow the cursor; toggled by the format buttons). */
     var typing by mutableStateOf(emptySet<Style>())
     /** The link the cursor was put on by a tap: shows Open / Copy / Share. */
     var link by mutableStateOf<Links.Link?>(null)
     private var nextKey = 0L
 
-    // undo / redo: states before each burst of typing or structural change
-    private val undo = ArrayList<Snap>()
-    private val redo = ArrayList<Snap>()
-    private var current: Snap
-    private var lastChange = 0L
+    // undo / redo, each step with the cursor before and after it
+    private val history: EditHistory<Snap>
     var historyVersion by mutableIntStateOf(0)
-    val canUndo get() = historyVersion >= 0 && undo.isNotEmpty()
-    val canRedo get() = historyVersion >= 0 && redo.isNotEmpty()
+    val canUndo get() = historyVersion >= 0 && history.canUndo
+    val canRedo get() = historyVersion >= 0 && history.canRedo
 
     init {
         load(note.blocks, null, 0)
-        current = Snap(note.title, model())
+        history = EditHistory(Snap(note.title, model()))
     }
 
-    fun load(list: List<Block>, focus: Int?, cursor: Int) {
+    /**
+     * Rebuilds the blocks from [list]. Block [focus] gets the cursor at [cursor] (to [cursorEnd] if given);
+     * every other block keeps the cursor it had if its text is unchanged (else the end of its text).
+     */
+    fun load(list: List<Block>, focus: Int?, cursor: Int, cursorEnd: Int = cursor) {
+        val old = blocks.toList()
         blocks.clear()
         list.forEachIndexed { i, b ->
+            val prev = old.getOrNull(i)?.takeIf { !it.isImage && it.isCheck == (b is Block.Check) }
+            fun range(text: String): Pair<Int, Int> =
+                if (i == focus) cursor.coerceIn(0, text.length) to cursorEnd.coerceIn(0, text.length)
+                else keptSelection(prev?.text, prev?.cursor ?: 0, prev?.selectionEnd ?: 0, text)
             blocks += when (b) {
                 is Block.Text -> {
-                    val c = if (i == focus) cursor.coerceIn(0, b.text.length) else b.text.length
-                    UiBlock(nextKey++, b, TextFieldValue(b.text, TextRange(c)), false, b.spans)
+                    val (s, e) = range(b.text)
+                    UiBlock(nextKey++, b, TextFieldValue(b.text, TextRange(s, e)), false, b.spans)
                 }
                 is Block.Check -> {
-                    val c = if (i == focus) cursor.coerceIn(0, b.text.length) else b.text.length
-                    UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(c + 1)), b.done, emptyList())
+                    val (s, e) = range(b.text)
+                    UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), b.done, emptyList())
                 }
                 is Block.Image -> UiBlock(nextKey++, b, TextFieldValue(), false, emptyList())
             }
@@ -208,41 +240,50 @@ private class EditorState(note: Note) {
 
     fun model(): List<Block> = blocks.map { it.toBlock() }
 
+    /** Where the cursor is now (null when neither the title nor a block has it). */
+    fun caret(): Caret? {
+        val b = blocks.getOrNull(focused)
+        return when {
+            b != null && !b.isImage -> Caret(focused, b.cursor, b.selectionEnd)
+            titleFocused -> Caret(Caret.TITLE, title.selection.start, title.selection.end)
+            else -> null
+        }
+    }
+
+    /** Call when only the cursor moved (tap, focus), so undo knows where later changes start. */
+    fun noteCaret() = history.moveCaret(caret())
+
     /** Call after every change. */
     fun record(structural: Boolean) {
-        val snap = Snap(title.text, model())
-        if (snap == current) return
-        val now = System.currentTimeMillis()
-        if (structural || now - lastChange > 1000 || undo.isEmpty()) {
-            undo += current
-            if (undo.size > 100) undo.removeAt(0)
-        }
-        redo.clear()
-        current = snap
-        lastChange = if (structural) 0 else now
-        historyVersion++
+        if (history.record(Snap(title.text, model()), structural, caret())) historyVersion++
     }
 
     fun undo() {
-        val prev = undo.removeLastOrNull() ?: return
-        redo += Snap(title.text, model())
-        restore(prev)
+        val (s, c) = history.undo() ?: return
+        restore(s, c)
     }
 
     fun redo() {
-        val next = redo.removeLastOrNull() ?: return
-        undo += Snap(title.text, model())
-        restore(next)
+        val (s, c) = history.redo() ?: return
+        restore(s, c)
     }
 
-    private fun restore(s: Snap) {
-        current = s
-        title = TextFieldValue(s.title, TextRange(s.title.length))
-        // Keep the keyboard where it was (end of the same block), instead of dropping focus.
-        val f = focused.takeIf { it in s.blocks.indices && s.blocks[it] !is Block.Image }
-        load(s.blocks, f, Int.MAX_VALUE)
-        if (f == null) focused = -1
-        lastChange = 0
+    /** Shows [s] with the cursor at [c], where that change happened (the screen scrolls there). */
+    private fun restore(s: Snap, c: Caret?) {
+        val at = c?.fitTo(s.blocks, s.title.length)
+        title = TextFieldValue(
+            s.title,
+            if (at?.block == Caret.TITLE) TextRange(at.start, at.end)
+            else title.selection.let { TextRange(it.start.coerceAtMost(s.title.length), it.end.coerceAtMost(s.title.length)) },
+        )
+        if (at == null || at.block == Caret.TITLE) {
+            load(s.blocks, null, 0)
+            focused = -1
+            if (at != null) titleFocusRequest++
+        } else {
+            load(s.blocks, at.block, at.start, at.end)
+        }
+        history.moveCaret(at)
         historyVersion++
     }
 }
@@ -335,6 +376,10 @@ fun EditorScreen(vm: AppViewModel) {
     var viewing by remember { mutableStateOf<Int?>(null) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     val titleFocus = remember { FocusRequester() }
+    val scroll = rememberScrollState()
+    var viewport by remember { mutableIntStateOf(0) }
+    val content = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val caretMargin = with(LocalDensity.current) { 48.dp.toPx() }
 
     fun push(structural: Boolean = false) {
         state.record(structural)
@@ -366,6 +411,21 @@ fun EditorScreen(vm: AppViewModel) {
             withFrameNanos { }
             runCatching { titleFocus.requestFocus() }
         }
+    }
+    // Keep the cursor on screen: after typing, moving it, undo/redo and when the keyboard opens.
+    LaunchedEffect(state) {
+        snapshotFlow {
+            val b = state.blocks.getOrNull(state.focused)
+            listOf(b?.key, b?.hasFocus, b?.value?.selection, b?.value?.text?.length, viewport)
+        }.collect {
+            withFrameNanos { } // let the new text be laid out first
+            state.scrollToCaret(scroll, viewport, content[0], caretMargin)
+        }
+    }
+    LaunchedEffect(state.titleFocusRequest) {
+        if (state.titleFocusRequest == 0) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { titleFocus.requestFocus() }
     }
     LaunchedEffect(state.focusRequest) {
         val key = state.focusRequest ?: return@LaunchedEffect
@@ -562,11 +622,13 @@ fun EditorScreen(vm: AppViewModel) {
             }
         },
     ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
         Column(
             Modifier
-                .padding(pad)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .onSizeChanged { viewport = it.height }
+                .verticalScroll(scroll)
+                .onGloballyPositioned { content[0] = it }
                 .padding(horizontal = 20.dp),
         ) {
             // ---- title
@@ -582,7 +644,7 @@ fun EditorScreen(vm: AppViewModel) {
                             state.title = TextFieldValue(v.text.replace("\n", ""), TextRange(v.text.indexOf('\n')))
                             state.focusRequest = state.blocks.firstOrNull { !it.isImage }?.key
                         } else state.title = v
-                        if (changed) push()
+                        if (changed) push() else state.noteCaret()
                     },
                     textStyle = MaterialTheme.typography.headlineSmall.copy(color = textColor, fontWeight = FontWeight.SemiBold),
                     cursorBrush = SolidColor(scheme.primary),
@@ -590,7 +652,10 @@ fun EditorScreen(vm: AppViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(titleFocus)
-                        .onFocusChanged { if (it.isFocused) { state.focused = -1; state.link = null } },
+                        .onFocusChanged {
+                            state.titleFocused = it.isFocused
+                            if (it.isFocused) { state.focused = -1; state.link = null; state.noteCaret() }
+                        },
                 )
             }
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -651,6 +716,8 @@ fun EditorScreen(vm: AppViewModel) {
                         }
                     },
             )
+        }
+        VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd))
         }
     }
 
@@ -765,6 +832,7 @@ private fun TextBlock(
         BasicTextField(
             b.value,
             onValueChange = { v -> if (onTextChanged(state, b, v)) push(false) },
+            onTextLayout = { b.layout = it },
             textStyle = style,
             visualTransformation = SpanTransformation(b.spans, dark, MaterialTheme.colorScheme.primary),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -772,13 +840,17 @@ private fun TextBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(b.focus)
+                .onGloballyPositioned { b.coords = it }
                 .onFocusChanged {
+                    b.hasFocus = it.isFocused
                     if (it.isFocused) {
                         state.focused = index
                         state.typing = SpanOps.stylesAt(b.spans, b.value.selection.start)
                         state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.value.text, s.start) }
+                        state.noteCaret()
                     }
-                },
+                }
+                .tapPlacesCursor(state, b),
         )
     }
 }
@@ -793,6 +865,7 @@ private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Bo
             if (v.selection.collapsed) state.typing = SpanOps.stylesAt(b.spans, v.selection.start)
         }
         b.value = v
+        if (v.selection != old.selection) state.noteCaret()
         return false
     }
     state.link = null
@@ -828,6 +901,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 textDecoration = if (b.done) TextDecoration.LineThrough else null,
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
+            onTextLayout = { b.layout = it },
             visualTransformation = LinkTransformation(scheme.primary),
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -835,13 +909,17 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 .weight(1f)
                 .padding(top = 8.dp)
                 .focusRequester(b.focus)
+                .onGloballyPositioned { b.coords = it }
                 .onFocusChanged {
                     focused = it.isFocused
+                    b.hasFocus = it.isFocused
                     if (it.isFocused) {
                         state.focused = index
                         state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.text, (s.start - 1).coerceAtLeast(0)) }
+                        state.noteCaret()
                     }
-                },
+                }
+                .tapPlacesCursor(state, b),
         )
         IconButton(
             onClick = { state.apply(BlockOps.removeItem(state.model(), index)); push(true) },
@@ -873,5 +951,62 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     val sel = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1))
     state.link = if (v.text == old.text && sel.collapsed) Links.at(text, sel.start - 1) else null
     b.value = v.copy(selection = sel)
+    if (v.text == old.text && sel != old.selection) state.noteCaret()
     return if (v.text != old.text) false else null
+}
+
+/**
+ * A tap on a field that doesn't have the keyboard yet puts the cursor where the finger was BEFORE the field gets
+ * focus. Left to itself the field first scrolls the screen to its old cursor (often the end of a long note) and only
+ * then moves the cursor to the tap, so the note jumped to the bottom. Fields that have focus handle taps themselves;
+ * drags (scrolling) and long presses (selecting) are left alone.
+ */
+private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock): Modifier = pointerInput(b) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (b.hasFocus) return@awaitEachGesture
+        var up: PointerInputChange? = null
+        withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (ev.changes.size > 1 || c.isConsumed) break
+                if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                if (!c.pressed) {
+                    up = c
+                    break
+                }
+            }
+        }
+        val tap = up ?: return@awaitEachGesture
+        val layout = b.layout ?: return@awaitEachGesture
+        tap.consume()
+        val min = if (b.isCheck) 1 else 0
+        val offset = layout.getOffsetForPosition(tap.position).coerceIn(min, b.value.text.length)
+        b.value = b.value.copy(selection = TextRange(offset))
+        state.focusRequest = b.key
+    }
+}
+
+/**
+ * Scrolls the note so the cursor of the focused block is on screen (above the keyboard), with a little room
+ * around it. Does nothing when it already is.
+ */
+private suspend fun EditorState.scrollToCaret(scroll: ScrollState, viewport: Int, content: LayoutCoordinates?, margin: Float) {
+    val b = blocks.getOrNull(focused) ?: return
+    if (!b.hasFocus || viewport <= 0) return
+    val layout = b.layout ?: return
+    val field = b.coords?.takeIf { it.isAttached } ?: return
+    val box = content?.takeIf { it.isAttached } ?: return
+    val offset = b.value.selection.end.coerceIn(0, layout.layoutInput.text.length)
+    val rect = layout.getCursorRect(offset)
+    val top = box.localPositionOf(field, Offset(0f, rect.top)).y
+    val bottom = box.localPositionOf(field, Offset(0f, rect.bottom)).y
+    val m = margin.coerceAtMost(viewport / 4f)
+    val target = when {
+        top < scroll.value + m -> top - m
+        bottom > scroll.value + viewport - m -> bottom - viewport + m
+        else -> return
+    }.toInt().coerceIn(0, scroll.maxValue)
+    if (kotlin.math.abs(target - scroll.value) > viewport) scroll.animateScrollTo(target) else scroll.scrollTo(target)
 }

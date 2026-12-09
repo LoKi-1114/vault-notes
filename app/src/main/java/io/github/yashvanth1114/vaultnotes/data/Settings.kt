@@ -30,6 +30,8 @@ data class Prefs(
     val palette: Palette = Palette.WALLPAPER,
     val grid: Boolean = true,
     val sort: SortOrder = SortOrder.EDITED,
+    /** Sort order of private notes (own setting; starts as the normal notes' order). */
+    val vaultSort: SortOrder = SortOrder.EDITED,
     /** Seconds the app may be in the background before private notes / an open locked note close. */
     val autoLockSeconds: Int = 30,
     /** Locked notes show "Locked note" in the list; their titles are encrypted too. */
@@ -41,14 +43,19 @@ class Settings(context: Context) {
     private val state = MutableStateFlow(read())
     val prefs: StateFlow<Prefs> = state.asStateFlow()
 
-    private fun read() = Prefs(
+    private fun read(): Prefs {
+        val sort = enumOr(sp.getString("sort", null), SortOrder.EDITED)
+        return Prefs(
         theme = enumOr(sp.getString("theme", null)?.let { if (it == "BLACK") "DARK" else it }, ThemeMode.SYSTEM),
         palette = enumOr(sp.getString("palette", null), Palette.WALLPAPER),
         grid = sp.getBoolean("grid", true),
-        sort = enumOr(sp.getString("sort", null), SortOrder.EDITED),
+        sort = sort,
+        // Installs from before 0.2.2 had one shared order: private notes start with it.
+        vaultSort = enumOr(sp.getString("vaultSort", null), sort),
         autoLockSeconds = sp.getInt("autoLock", 30),
         hideLockedTitles = sp.getBoolean("hideLockedTitles", false),
-    )
+        )
+    }
 
     fun update(change: (Prefs) -> Prefs) {
         val p = change(state.value)
@@ -57,6 +64,7 @@ class Settings(context: Context) {
             .putString("palette", p.palette.name)
             .putBoolean("grid", p.grid)
             .putString("sort", p.sort.name)
+            .putString("vaultSort", p.vaultSort.name)
             .putInt("autoLock", p.autoLockSeconds)
             .putBoolean("hideLockedTitles", p.hideLockedTitles)
             .apply()

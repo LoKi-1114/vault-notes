@@ -45,6 +45,8 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Message
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -108,8 +110,12 @@ fun NoteCard(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(18.dp)
     val scheme = MaterialTheme.colorScheme
+    // Room at the right of the first line for the pin mark in the corner.
+    val pinRoom = if (note.pinned) Modifier.padding(end = 18.dp) else Modifier
+    Box(modifier) {
     Column(
-        modifier
+        Modifier
+            .fillMaxWidth()
             .clip(shape)
             .background(noteBackground(note.color))
             .then(
@@ -140,11 +146,14 @@ fun NoteCard(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = pinRoom,
             )
             Spacer(Modifier.height(4.dp))
         }
+        // Without a title the body starts at the top: keep it clear of the pin too.
+        val bodyRoom = if (note.title.isBlank()) pinRoom else Modifier
         if (note.locked) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = bodyRoom) {
                 Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
                 Text("Locked note", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
@@ -160,8 +169,9 @@ fun NoteCard(
                     color = scheme.onSurface.copy(alpha = .85f),
                     maxLines = 5,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = bodyRoom,
                 )
-            } else NotePreview(note)
+            } else Column(bodyRoom) { NotePreview(note) }
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,8 +189,25 @@ fun NoteCard(
                 Icon(Icons.Outlined.Folder, null, Modifier.size(13.dp), tint = scheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
             }
-            if (note.pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(14.dp), tint = scheme.primary)
         }
+    }
+    if (note.pinned) {
+        // Pin mark in the top corner (also in search results, where pinned notes aren't grouped).
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 6.dp)
+                .size(22.dp)
+                .background(scheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.PushPin, "Pinned",
+                Modifier.size(13.dp).graphicsLayer { rotationZ = 45f },
+                tint = scheme.onPrimaryContainer,
+            )
+        }
+    }
     }
 }
 

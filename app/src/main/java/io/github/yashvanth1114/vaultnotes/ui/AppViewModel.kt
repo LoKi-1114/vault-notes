@@ -114,7 +114,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val vaultNotes: List<Note>
         get() = vaultAll.filter { it.deleted == null && (vaultFolder == null || it.folder == vaultFolder) }
-            .sortedFor(prefs.value.sort).searchFor(vaultQuery, vaultSearchCache)
+            .sortedFor(prefs.value.vaultSort).searchFor(vaultQuery, vaultSearchCache)
     private val vaultSearchCache = SearchCache()
     private val publicSearchCache = SearchCache()
     val vaultTrash: List<Note>
