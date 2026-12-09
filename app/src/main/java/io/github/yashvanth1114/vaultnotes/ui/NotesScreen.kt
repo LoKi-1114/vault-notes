@@ -85,7 +85,7 @@ import io.github.yashvanth1114.vaultnotes.share.ShareFormat
 @Composable
 fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     val prefs by vm.prefs.collectAsState()
-    val list: List<Note> = if (vault) vm.vaultNotes else vm.notes
+    val list: List<Note> = if (vault) vm.vaultNotes(prefs.vaultSort) else vm.notes
     val query = if (vault) vm.vaultQuery else vm.query
     var selection by remember(vault) { mutableStateOf(emptySet<Long>()) }
     val selecting = selection.isNotEmpty()

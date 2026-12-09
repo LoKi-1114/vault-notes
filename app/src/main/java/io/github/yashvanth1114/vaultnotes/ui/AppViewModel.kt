@@ -29,6 +29,7 @@ import io.github.yashvanth1114.vaultnotes.data.Prefs
 import io.github.yashvanth1114.vaultnotes.data.PublicStore
 import io.github.yashvanth1114.vaultnotes.data.matches
 import io.github.yashvanth1114.vaultnotes.data.sortedFor
+import io.github.yashvanth1114.vaultnotes.data.SortOrder
 import io.github.yashvanth1114.vaultnotes.security.AuthResult
 import io.github.yashvanth1114.vaultnotes.security.Authenticator
 import io.github.yashvanth1114.vaultnotes.security.Crypto
@@ -112,9 +113,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var vaultAll by mutableStateOf<List<Note>>(emptyList())
     private var vaultFolderList by mutableStateOf<List<String>>(emptyList())
 
-    val vaultNotes: List<Note>
-        get() = vaultAll.filter { it.deleted == null && (vaultFolder == null || it.folder == vaultFolder) }
-            .sortedFor(prefs.value.vaultSort).searchFor(vaultQuery, vaultSearchCache)
+    /** Private notes on screen, in [sort] order (passed in so the screen redraws when it changes). */
+    fun vaultNotes(sort: SortOrder = prefs.value.vaultSort): List<Note> =
+        vaultAll.filter { it.deleted == null && (vaultFolder == null || it.folder == vaultFolder) }
+            .sortedFor(sort).searchFor(vaultQuery, vaultSearchCache)
     private val vaultSearchCache = SearchCache()
     private val publicSearchCache = SearchCache()
     val vaultTrash: List<Note>

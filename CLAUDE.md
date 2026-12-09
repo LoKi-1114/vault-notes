@@ -14,8 +14,11 @@ normal notes + separate search in private notes; several themes; share as PDF / 
 - Release: R8 minify + shrinkResources ON (no reflection in the app), signed with the debug key, ~3 MB.
 - Build (Git Bash): `./gradlew :app:assembleDebug`, tests `./gradlew :app:testDebugUnitTest` (JVM; org.json added
   as test dependency).
-- Package `io.github.yashvanth1114.vaultnotes`. Local git repo, branch `main`, no remote (never push unless asked).
-  Commit after each finished step. This CLAUDE.md is git-ignored.
+- Package `io.github.yashvanth1114.vaultnotes`. Git repo on GitHub: private `LoKi-1114/vault-notes`, branch `main`
+  (clone it to `C:\Claude Projects\Vault Notes`; push only when the user asks). Commit after each finished step.
+  This CLAUDE.md is in the repo.
+- Releases for the user: same package, signed with the same debug key (cert SHA-256 c32f00fc…596d) so each APK
+  installs as an UPDATE over the last one and keeps the notes. Never tell the user to uninstall. Bump versionCode.
 
 ## Architecture (app/src/main/java/io/github/yashvanth1114/vaultnotes)
 - `data/Model.kt` Note (title, blocks = Text | Check items, color, pinned, folder, dates, deleted, locked), sort, search.
@@ -130,7 +133,54 @@ Saw the list screen stay black for screenshots once after a dialog was dismissed
   note kept once), trash/undo/restore/empty, pin, folders, move to/from private, themes, auto-lock 30 s, all links.
 - APK `Downloads/VaultNotes-0.2.1.apk` (code 3). Old 0.2.0 APK still there too. Emulator test files deleted, emulator killed.
 
+## Session 5 (2026-12-09) — version 0.2.2 (code 4), five changes
+1. **Save fix merged**: branch `fix-save-cancelled` (8942dca) fast-forwarded into main. Typing during an autosave no
+   longer cancels the write ("Couldn't save: hw1 was cancelled"); only the 600 ms wait is cancellable.
+2. **Cursor stays where it was** (reproduced on the emulator first). Real cause seen: the cursor DID go to the tapped
+   spot, but a field that gets focus first scrolls to its OLD cursor, and `load()` had put every non-focused block's
+   cursor at the end, so a long note jumped to the bottom. Also: undo/redo put the cursor at the end
+   (`Int.MAX_VALUE`), and with the keyboard opening the cursor could sit hidden behind it. Fixes in `ui/EditorScreen.kt`:
+   - `Modifier.tapPlacesCursor`: a tap (no drag, no long press) on a field WITHOUT focus is taken in the Initial pass,
+     the cursor is set from `TextLayoutResult.getOffsetForPosition`, then focus is requested (via `focusRequest`) so
+     the field's own bring-into-view goes to the right place. Focused fields handle taps themselves.
+   - `load()` keeps each rebuilt block's cursor when its text is unchanged (`keptSelection`).
+   - Undo/redo: `data/EditHistory.kt` (`EditHistory<S>`, `Caret(block, start, end)`, block -1 = title). Each step
+     keeps caret before + after; typing groups only while within 1 s AND the cursor wasn't moved. Undo → state before +
+     caret before; redo → state after + caret after. `Caret.fitTo` moves a caret off pictures. `noteCaret()` is
+     called on every cursor-only move and focus gain. Title caret → `titleFocusRequest`.
+   - `scrollToCaret`: a snapshotFlow on (focused block, its focus, selection, text length, viewport height) scrolls
+     the editor's ScrollState so the cursor is on screen with a 48 dp margin (keyboard opening, typing, undo).
+   - "Tap below the text" box kept: it is only below the last line and means "continue at the end" (normal).
+   - Unit tests: `EditHistoryTest` (10). Emulator-tested: tap mid-note (no jump), tap low with keyboard closed
+     (scrolls above keyboard), undo/redo (cursor + scroll to the change), checklist make/Enter (one item), tap into
+     text before/after a checklist, title → body, format bar, leave app and return.
+3. **Scroll bars** (`ui/Scrollbar.kt`): `ScrollbarAdapter` for ScrollState (editor) and LazyStaggeredGridState (the
+   shared `NotesGrid` = normal, private and trash lists; height estimated from visible cards, exact at ends).
+   `VerticalScrollbar`: shows while scrolling, fades 1.2 s after, only when content is longer than the screen; 4 dp
+   bar (6 dp while dragging) in `scheme.primary`, 28 dp wide touch area around the thumb only, active only while shown.
+   It sits 4 dp from the right edge: inside the editor's 20 dp padding and the grid's 12 dp gutter (covers no text or
+   tick boxes). Checked in light and black dark theme.
+4. **Pin mark**: `NoteCard` (ui/Components.kt) is now a Box; pinned cards get a 22 dp `primaryContainer` circle with a
+   filled pin (`onPrimaryContainer`, rotated 45°) at the top-right corner; title / first body element get 18 dp end
+   room. Old tiny footer pin removed. Shows in search results and private notes too. (Gotcha hit: NotePreview emits
+   several children, so wrap it in a Column, never a Box.)
+5. **Separate sort**: `Prefs.vaultSort` (pref key "vaultSort"); when missing it starts as `sort`, so old installs keep
+   their choice for both. Private screen reads/changes only `vaultSort`; `vm.vaultNotes(sort)` is now a function taking
+   the sort so the screen redraws at once (the old getter read `prefs.value` and did not recompose).
+- Update check: 0.2.1 from the GitHub release installed on the emulator with notes + "sort by title", then 0.2.2 with
+  `adb install -r`: update kept notes, pin and sort; private notes started in title order. No DB/manifest changes
+  (notes.db 2, vault.db 2). APK `Downloads/VaultNotes-0.2.2.apk` (3.7 MB), cert same as 0.2.1. 100 JVM tests pass.
+- Emulator used: Phone_API_36_Test (user allowed it for this job). Test PIN removed, app uninstalled, emulator killed.
+
 ## Pick up here
+0000. 0.2.2 is in Downloads; the user installs it over 0.2.1. Ask how the cursor, scroll bars, pin and sort feel.
+     Commits of session 5 are LOCAL ONLY until the user says to push (then also maybe a GitHub release v0.2.2).
+     OPEN QUESTION from the user: keep bold/underline/highlight when sharing from their phone's notes app (iQOO Notes).
+     Now `AppViewModel` line ~229 does `getCharSequenceExtra(EXTRA_TEXT)?.toString()`, which drops any styling. Plan
+     if they want it: read spans from the CharSequence (StyleSpan bold/italic, UnderlineSpan, StrikethroughSpan,
+     BackgroundColorSpan → highlight, RelativeSizeSpan → big) and EXTRA_HTML_TEXT (Html.fromHtml → same spans), map
+     to `Block.Text.spans`; plus "paste keeps formatting" from ClipData htmlText/Spanned. Works only if iQOO sends
+     styled text or HTML; the .txt file / image shares have no styling at all.
 000. Give the user VaultNotes-0.2.1.apk (install over the old one, notes kept). Ask how it goes on the phone.
 00. Ask the user how 0.2.0 went on the phone: share from iQOO Notes (text, .txt, image), emoji kept?, search
     (brackets, typos, highlights, Korean K-drama list). If saved .txt emoji are still wrong, get a sample file and look at the bytes.
