@@ -228,11 +228,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * What the last shared or pasted text carried (formatting only, never its words), shown in Settings →
      * "Formatting check" so the owner can see whether another app sends bold / underline / highlight at all.
-     * Kept in memory only.
+     * Kept in a small private file (it holds no note text), so it is still there after leaving the app.
      */
-    var formatReport by mutableStateOf<String?>(null)
+    private val formatReportFile get() = java.io.File(app.filesDir, "format-report.txt")
+    var formatReport by mutableStateOf<String?>(runCatching { formatReportFile.takeIf { it.exists() }?.readText() }.getOrNull())
+        private set
 
-    fun noteFormatReport(report: String) { formatReport = report }
+    fun noteFormatReport(report: String) {
+        formatReport = report
+        runCatching { formatReportFile.writeText(report) }
+    }
 
     /** Something shared to the app (text, .txt files, pictures): each becomes a normal note. */
     private fun receiveShare(intent: Intent) {
@@ -249,7 +254,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
-        formatReport = runCatching { shareReport(intent, extraText, extraHtml, uris, styled) }.getOrNull()
+        runCatching { shareReport(intent, extraText, extraHtml, uris, styled) }.getOrNull()?.let { noteFormatReport(it) }
         if (editor != null) closeEditor()
         if (vaultOpen) lockVault()
         stack.removeAll { it != Screen.Home }

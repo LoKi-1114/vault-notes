@@ -201,7 +201,7 @@ fun SettingsScreen(vm: AppViewModel) {
             )
             val report = vm.formatReport
             if (report == null) Text(
-                "Nothing shared or pasted since the app was opened.",
+                "Nothing shared or pasted yet.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             ) else {
