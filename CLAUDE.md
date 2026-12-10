@@ -213,8 +213,8 @@ transfer" (from iQOO Notes), and make sure the backup keeps formatting.
 ## Pick up here
 000000. Give the user 0.2.4. Ask them to share a formatted note from iQOO Notes (and copy/paste one), then send the
      Settings → Formatting check report. If it says plain / .txt / image, iQOO sends no formatting: say so plainly.
-     If it lists unknown span classes or CSS, map them in RichText/HtmlStyles. Not pushed / not released on GitHub
-     yet (ask). Try find-in-note on the emulator if the user allows it.
+     If it lists unknown span classes or CSS, map them in RichText/HtmlStyles. 0.2.4 is pushed and on GitHub
+     release v0.2.4 (APK attached); local clone + APK were deleted at the user's request: clone again to work.
 00000. 0.2.3 is on the GitHub release v0.2.3 (installs over 0.2.1/0.2.2, keeps notes). Ask the user whether sharing
      from iQOO Notes now keeps bold/underline/highlight (only works if iQOO sends styled text or HTML; if it doesn't,
      nothing can be done for shares) and whether copy/paste inside the app keeps formatting.
