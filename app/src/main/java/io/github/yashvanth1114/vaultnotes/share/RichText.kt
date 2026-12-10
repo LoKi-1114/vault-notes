@@ -66,23 +66,52 @@ object RichText {
      */
     fun fromHtml(html: String?, plain: String?): Styled? {
         if (html.isNullOrBlank()) return null
-        val sp = try { Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT) } catch (e: Exception) { return null }
+        // CSS formatting (font-weight, text-decoration, background-color…) → tags Html.fromHtml knows
+        val sp = try { Html.fromHtml(HtmlStyles.normalize(html), Html.FROM_HTML_MODE_COMPACT) } catch (e: Exception) { return null }
         val spans = spansOf(sp)
         if (spans.isEmpty()) return null
         // object replacement chars (pictures) would show as boxes; fromHtml ends paragraphs with a line break
         val text = sp.toString().replace('￼', ' ').trimEnd('\n')
         if (plain == null) return Styled(text, SpanOps.clean(spans, text.length))
-        val aligned = SpanOps.alignTo(text, spans, plain) ?: return null
+        val aligned = SpanOps.alignLoose(text, spans, plain) ?: return null
         return Styled(plain, aligned)
     }
 
-    /** What was shared: styled EXTRA_TEXT first, else EXTRA_HTML_TEXT that matches it, else plain. */
-    fun incoming(text: CharSequence?, html: String?): Styled? {
-        val plain = text?.toString()
-        val spans = spansOf(text)
-        if (spans.isNotEmpty() && plain != null) return Styled(plain, spans)
-        fromHtml(html, plain?.takeIf { it.isNotBlank() })?.let { return it }
+    /**
+     * What was shared or copied: styled text first, else HTML that matches it, else plain. [moreText] /
+     * [moreHtml] are a second copy of the same content (a share's ClipData), tried when the first has no styles.
+     */
+    fun incoming(text: CharSequence?, html: String?, moreText: CharSequence? = null, moreHtml: String? = null): Styled? {
+        val plain = text?.toString()?.takeIf { it.isNotEmpty() } ?: moreText?.toString()
+        val target = plain?.takeIf { it.isNotBlank() }
+        for (cs in listOf(text, moreText)) {
+            val spans = spansOf(cs)
+            if (spans.isEmpty() || cs == null) continue
+            if (cs.toString() == plain) return Styled(plain, spans)
+            if (target != null) SpanOps.alignLoose(cs.toString(), spans, target)?.takeIf { it.isNotEmpty() }?.let { return Styled(target, it) }
+        }
+        for (h in listOf(html, moreHtml)) fromHtml(h, target)?.let { return it }
         return plain?.let { Styled(it, emptyList()) }
+    }
+
+    /** What styling [cs] carries, by span class (no text): for the "formatting check" report. */
+    fun spanSummary(cs: CharSequence?): String {
+        if (cs == null) return "none"
+        if (cs !is Spanned) return "${cs.length} chars, plain (no formatting)"
+        val counts = LinkedHashMap<String, Int>()
+        for (what in cs.getSpans(0, cs.length, Any::class.java)) {
+            val name = when (what) {
+                is StyleSpan -> when (what.style) { Typeface.BOLD -> "bold"; Typeface.ITALIC -> "italic"; Typeface.BOLD_ITALIC -> "bold+italic"; else -> "StyleSpan" }
+                is BackgroundColorSpan -> "background #%08X".format(what.backgroundColor)
+                is RelativeSizeSpan -> "size ×${what.sizeChange}"
+                else -> what.javaClass.name.removePrefix("android.text.style.")
+            }
+            counts[name] = (counts[name] ?: 0) + 1
+        }
+        if (counts.isEmpty()) return "${cs.length} chars, plain (no formatting)"
+        val kept = spansOf(cs).size
+        return "${cs.length} chars, spans: " + counts.entries.joinToString(", ") { if (it.value > 1) "${it.key} ×${it.value}" else it.key } +
+            " → $kept usable"
     }
 
     /** Spanned text other apps understand (also kept when pasted back into Vault Notes). */

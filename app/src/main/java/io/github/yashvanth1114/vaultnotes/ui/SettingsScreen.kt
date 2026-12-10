@@ -191,6 +191,38 @@ fun SettingsScreen(vm: AppViewModel) {
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) { Text("Import files") }
 
+            Section("Formatting check")
+            Text(
+                "Share or paste a note with bold / underline / highlight into Vault Notes, then come back here: this shows " +
+                    "what the other app sent (only the kind of formatting, never the words). If it says “plain”, that app " +
+                    "doesn't send formatting at all.",
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            val report = vm.formatReport
+            if (report == null) Text(
+                "Nothing shared or pasted since the app was opened.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            ) else {
+                androidx.compose.material3.Surface(
+                    color = scheme.surfaceVariant, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(report, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Formatting check", report))
+                        if (Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) { Text("Copy report") }
+            }
+
             Section("Privacy")
             Row(
                 Modifier.fillMaxWidth().clickable { vm.setHideLockedTitles(!prefs.hideLockedTitles) }.padding(horizontal = 20.dp, vertical = 8.dp),

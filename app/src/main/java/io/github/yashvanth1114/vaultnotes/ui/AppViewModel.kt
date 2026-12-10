@@ -225,15 +225,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private class Incoming(val note: Note?, val failed: Boolean = false)
 
+    /**
+     * What the last shared or pasted text carried (formatting only, never its words), shown in Settings →
+     * "Formatting check" so the owner can see whether another app sends bold / underline / highlight at all.
+     * Kept in memory only.
+     */
+    var formatReport by mutableStateOf<String?>(null)
+
+    fun noteFormatReport(report: String) { formatReport = report }
+
     /** Something shared to the app (text, .txt files, pictures): each becomes a normal note. */
     private fun receiveShare(intent: Intent) {
-        // Keep bold / italic / underline / highlight… when the other app sends styled text or HTML.
-        val styled = RichText.incoming(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_HTML_TEXT))
+        // Keep bold / italic / underline / highlight… when the other app sends styled text or HTML
+        // (as extras, or only in the share's ClipData).
+        val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+        val extraHtml = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
+        val clipItem = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+        val styled = try {
+            RichText.incoming(extraText, extraHtml, clipItem?.text, clipItem?.htmlText)
+        } catch (e: Exception) { RichText.incoming(extraText, null) }
         val text = styled?.text
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
         val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        formatReport = runCatching { shareReport(intent, extraText, extraHtml, uris, styled) }.getOrNull()
         if (editor != null) closeEditor()
         if (vaultOpen) lockVault()
         stack.removeAll { it != Screen.Home }
@@ -247,6 +263,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         importUris(uris, subject, sharedText = text, openSingle = true)
     }
+
+    private fun shareReport(intent: Intent, text: CharSequence?, html: String?, uris: List<Uri>, styled: RichText.Styled?): String = buildString {
+        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
+        appendLine("Shared to Vault Notes at $time")
+        appendLine("From: ${referrer?.host ?: "unknown app"}")
+        appendLine("Action: ${intent.action?.substringAfterLast('.')}, type: ${intent.type}")
+        appendLine("Extras: ${intent.extras?.keySet()?.sorted()?.joinToString { it.substringAfterLast('.') } ?: "none"}")
+        appendLine("Text: ${RichText.spanSummary(text)}")
+        appendLine("HTML: ${io.github.yashvanth1114.vaultnotes.share.HtmlStyles.summary(html)}")
+        intent.clipData?.let { c ->
+            appendLine("ClipData: ${c.itemCount} item(s), types: ${(0 until c.description.mimeTypeCount).joinToString { c.description.getMimeType(it) }}")
+            if (c.itemCount > 0) {
+                val it0 = c.getItemAt(0)
+                appendLine("  item 1 text: ${RichText.spanSummary(it0.text)}")
+                appendLine("  item 1 HTML: ${io.github.yashvanth1114.vaultnotes.share.HtmlStyles.summary(it0.htmlText)}")
+            }
+        }
+        if (uris.isNotEmpty()) appendLine(
+            "Files: " + uris.joinToString { u ->
+                val type = runCatching { app.contentResolver.getType(u) }.getOrNull() ?: "?"
+                val ext = u.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 1..5 }?.let { ".$it" } ?: ""
+                "$type $ext".trim()
+            } + " (files carry no formatting unless they are HTML/Word)",
+        )
+        append("Result: ")
+        append(
+            when {
+                styled == null -> "no text"
+                styled.spans.isEmpty() -> "no formatting found, saved as plain text"
+                else -> "kept ${styled.spans.size} formatted part(s): " + styled.spans.map { it.style.name.lowercase() }.distinct().joinToString()
+            },
+        )
+    }
+
+    /** Package of the app that started us (set by MainActivity from Activity.referrer). */
+    var referrer: Uri? = null
 
     /** Settings → import .txt files (or pictures) picked in the file chooser. */
     fun importFiles(uris: List<Uri>) {

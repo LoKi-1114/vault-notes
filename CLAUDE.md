@@ -188,7 +188,33 @@ Saw the list screen stay black for screenshots once after a dialog was dismissed
 - Tests: `RichImportTest` (6); 106 JVM tests pass. NOT tested on a device/emulator (user didn't OK the emulator).
 - Repo made PUBLIC this session at the user's request; local clone and APKs deleted afterwards (clone again to work).
 
+## Session 7 (2026-12-10) — version 0.2.4 (code 6): find in note, sturdier formatting import, formatting check
+User asked: search inside a note (locked notes don't show in the list search), "text attributes still don't
+transfer" (from iQOO Notes), and make sure the backup keeps formatting.
+- **Find in note** (`data/FindInNote.kt`, same forgiving matching as list search via `Search.highlights`): 🔍 in the
+  editor's top bar swaps it for a find bar (field, n/m, up/down, back/Back closes). Hits marked in title
+  (`FindTransformation`), text blocks (`SpanTransformation` + `FindMarks`) and checklist items (shifted +1 for ZW);
+  current hit stronger (tertiary), scrolled to (top third). Starts at the first hit after the cursor.
+- **Formatting in**: `share/HtmlStyles.normalize` turns CSS (font-weight ≥600/bold, font-style italic, text-decoration
+  underline/line-through, background(-color) not white/transparent incl. rgb()/rgba()/#rgb/names, font-size ≥115%,
+  <mark>/<strong>/<em>/<ins>/<del>) into tags Html.fromHtml knows. `SpanOps.alignLoose` (in-order match with resync,
+  ≥60% of non-space chars) instead of all-or-nothing alignment. Share also reads the intent's ClipData item.
+  Keyboard clipboard-bar pastes (plain commitText): `ClipWatcher` reads the clip only when it says HTML/styled
+  (no "pasted from clipboard" toast for plain clips), once per clip timestamp; insertion ≥8 chars (or with \n) that
+  equals the clip text gets its styles.
+- **Formatting check** (Settings): in-memory report of the last share/paste: sender package, action/type, extras
+  keys, span classes, HTML tags + formatting CSS (no words), ClipData, files, result. "Copy report" button.
+  PURPOSE: we don't know what iQOO Notes sends. Notes say it shares as .txt and image = no formatting possible.
+- **Backup**: already kept everything (spans, checklist ticks, colour, pin, folder, reminder, drawings, locked,
+  private). Now proven by `BackupKeepsFormattingTest`. 118 JVM tests pass.
+- NOT tested on device/emulator (ask first). APK `Downloads/VaultNotes-0.2.4.apk`, cert c32f00fc…596d.
+  `local.properties` (sdk.dir) recreated after the clone (git-ignored).
+
 ## Pick up here
+000000. Give the user 0.2.4. Ask them to share a formatted note from iQOO Notes (and copy/paste one), then send the
+     Settings → Formatting check report. If it says plain / .txt / image, iQOO sends no formatting: say so plainly.
+     If it lists unknown span classes or CSS, map them in RichText/HtmlStyles. Not pushed / not released on GitHub
+     yet (ask). Try find-in-note on the emulator if the user allows it.
 00000. 0.2.3 is on the GitHub release v0.2.3 (installs over 0.2.1/0.2.2, keeps notes). Ask the user whether sharing
      from iQOO Notes now keeps bold/underline/highlight (only works if iQOO sends styled text or HTML; if it doesn't,
      nothing can be done for shares) and whether copy/paste inside the app keeps formatting.

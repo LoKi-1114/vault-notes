@@ -47,6 +47,64 @@ object SpanOps {
     }
 
     /**
+     * Like [alignTo], but the two texts may differ a little (a checkbox sign, a bullet or a picture placeholder
+     * only one of them has): characters are matched in order, skipping over the differences, and styles go onto
+     * the characters that match. Null when less than 60% of the characters match (then they are different texts).
+     */
+    fun alignLoose(from: String, spans: List<Span>, to: String): List<Span>? {
+        alignTo(from, spans, to)?.let { return it }
+        val fi = from.indices.filter { !from[it].isWhitespace() }
+        val ti = to.indices.filter { !to[it].isWhitespace() }
+        if (fi.isEmpty() || ti.isEmpty()) return null
+        val map = IntArray(fi.size) { -1 }
+        fun runMatches(a: Int, b: Int): Boolean {
+            val k = minOf(4, fi.size - a, ti.size - b)
+            if (k <= 0) return false
+            for (j in 0 until k) if (from[fi[a + j]] != to[ti[b + j]]) return false
+            return true
+        }
+        var a = 0
+        var b = 0
+        var matched = 0
+        while (a < fi.size && b < ti.size) {
+            if (from[fi[a]] == to[ti[b]]) { map[a] = ti[b]; a++; b++; matched++; continue }
+            var moved = false
+            for (d in 1..400) {
+                when {
+                    a + d < fi.size && runMatches(a + d, b) -> { a += d; moved = true }
+                    b + d < ti.size && runMatches(a, b + d) -> { b += d; moved = true }
+                    a + d < fi.size && b + d < ti.size && runMatches(a + d, b + d) -> { a += d; b += d; moved = true }
+                }
+                if (moved) break
+            }
+            if (!moved) { a++; b++ }
+        }
+        if (matched < 0.6 * maxOf(fi.size, ti.size)) return null
+        fun firstAtOrAfter(p: Int): Int { var lo = 0; var hi = fi.size; while (lo < hi) { val m = (lo + hi) / 2; if (fi[m] < p) lo = m + 1 else hi = m }; return lo }
+        val out = spans.mapNotNull { sp ->
+            val s = firstAtOrAfter(sp.start)
+            val e = firstAtOrAfter(sp.end)
+            var first = -1
+            var last = -1
+            for (k in s until e) if (map[k] >= 0) { if (first < 0) first = map[k]; last = map[k] }
+            if (first < 0) null else Span(first, last + 1, sp.style)
+        }
+        return clean(out, to.length)
+    }
+
+    /** The text put in when [old] became [new] (the changed middle part), or "" when nothing was added. */
+    fun insertedPiece(old: String, new: String): String {
+        var prefix = 0
+        val maxPrefix = minOf(old.length, new.length)
+        while (prefix < maxPrefix && old[prefix] == new[prefix]) prefix++
+        var suffix = 0
+        while (suffix < old.length - prefix && suffix < new.length - prefix &&
+            old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+        ) suffix++
+        return new.substring(prefix, new.length - suffix)
+    }
+
+    /**
      * Where [piece] went in when the text changed from [old] to [new] by putting it in (in place of a selection,
      * or at the cursor); null when the change was anything else.
      */

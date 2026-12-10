@@ -5,6 +5,14 @@ import android.content.ClipData
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.text.input.ImeAction
+import io.github.yashvanth1114.vaultnotes.data.FindInNote
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
@@ -201,6 +209,13 @@ private class EditorState(note: Note) {
     var link by mutableStateOf<Links.Link?>(null)
     /** Styled text the editor last read from the clipboard for a paste (its styles go onto the pasted text). */
     var pasted: RichText.Styled? = null
+    /**
+     * The clipboard's styled text, for pastes that don't go through the app (a keyboard's clipboard bar types
+     * the text in as plain text). Null when the clipboard holds nothing styled.
+     */
+    var clipStyled: (() -> RichText.Styled?)? = null
+    /** Tells Settings → "Formatting check" what a paste carried. */
+    var report: ((String) -> Unit)? = null
 
     /** The selected part of the focused text block with its styles, when its text is [copied]. */
     fun selectedStyled(copied: String): RichText.Styled? {
@@ -313,37 +328,61 @@ private fun spanStyle(style: Style, dark: Boolean): SpanStyle = when (style) {
     Style.BIG -> SpanStyle(fontSize = 1.35.em, fontWeight = FontWeight.SemiBold)
 }
 
+/** "Find in note" hits to mark in one field ([ranges] in the field's own text), [current] stronger. */
+private data class FindMarks(val ranges: List<IntRange>, val current: IntRange?, val bg: Color, val currentBg: Color, val currentFg: Color) {
+    fun styles(len: Int): List<AnnotatedString.Range<SpanStyle>> = ranges.mapNotNull { r ->
+        val s = r.first.coerceIn(0, len); val e = (r.last + 1).coerceIn(0, len)
+        if (e <= s) null
+        else if (r == current) AnnotatedString.Range(SpanStyle(background = currentBg, color = currentFg), s, e)
+        else AnnotatedString.Range(SpanStyle(background = bg), s, e)
+    }
+
+    fun shifted(by: Int) = copy(ranges = ranges.map { (it.first + by)..(it.last + by) }, current = current?.let { (it.first + by)..(it.last + by) })
+
+    companion object { val NONE = FindMarks(emptyList(), null, Color.Unspecified, Color.Unspecified, Color.Unspecified) }
+}
+
 /** Draws a text block's styles (the text field itself only holds plain text). */
 private class SpanTransformation(
     private val spans: List<Span>,
     private val dark: Boolean,
     private val linkColor: Color,
+    private val find: FindMarks = FindMarks.NONE,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
         val ranges = spans.mapNotNull {
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(it.style, dark), s, e) else null
-        } + linkRanges(text.text, linkColor)
+        } + linkRanges(text.text, linkColor) + find.styles(len)
         return TransformedText(AnnotatedString(text.text, spanStyles = ranges), OffsetMapping.Identity)
     }
 
     override fun equals(other: Any?) =
-        other is SpanTransformation && other.spans == spans && other.dark == dark && other.linkColor == linkColor
-    override fun hashCode() = (spans.hashCode() * 31 + dark.hashCode()) * 31 + linkColor.hashCode()
+        other is SpanTransformation && other.spans == spans && other.dark == dark && other.linkColor == linkColor && other.find == find
+    override fun hashCode() = ((spans.hashCode() * 31 + dark.hashCode()) * 31 + linkColor.hashCode()) * 31 + find.hashCode()
+}
+
+/** The title: find hits only. */
+private class FindTransformation(private val find: FindMarks) : VisualTransformation {
+    override fun filter(text: AnnotatedString) =
+        TransformedText(AnnotatedString(text.text, spanStyles = find.styles(text.length)), OffsetMapping.Identity)
+
+    override fun equals(other: Any?) = other is FindTransformation && other.find == find
+    override fun hashCode() = find.hashCode()
 }
 
 private fun linkRanges(text: String, color: Color) = Links.find(text).map {
     AnnotatedString.Range(SpanStyle(color = color, textDecoration = TextDecoration.Underline), it.start, it.end)
 }
 
-/** Checklist items: links only. */
-private class LinkTransformation(private val color: Color) : VisualTransformation {
+/** Checklist items: links (and find hits) only. */
+private class LinkTransformation(private val color: Color, private val find: FindMarks = FindMarks.NONE) : VisualTransformation {
     override fun filter(text: AnnotatedString) =
-        TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color)), OffsetMapping.Identity)
+        TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + find.styles(text.length)), OffsetMapping.Identity)
 
-    override fun equals(other: Any?) = other is LinkTransformation && other.color == color
-    override fun hashCode() = color.hashCode()
+    override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find
+    override fun hashCode() = color.hashCode() * 31 + find.hashCode()
 }
 
 /** Bar shown when a link in the note is tapped. */
@@ -480,13 +519,96 @@ fun EditorScreen(vm: AppViewModel) {
         push(true)
     }
 
+    // ---- find in note
+    var finding by remember { mutableStateOf(false) }
+    var findText by remember { mutableStateOf("") }
+    var findAt by remember { mutableIntStateOf(0) }
+    val findFocus = remember { FocusRequester() }
+    val hits by remember(state) {
+        derivedStateOf {
+            if (!finding || findText.isBlank()) emptyList()
+            else FindInNote.find(findText, state.title.text, state.blocks.map { if (it.isImage) null else it.text })
+        }
+    }
+    val currentHit = hits.getOrNull(findAt.coerceIn(0, (hits.size - 1).coerceAtLeast(0)))
+    val hitBg = scheme.tertiaryContainer
+    val hitCurrentBg = scheme.tertiary
+    val hitCurrentFg = scheme.onTertiary
+    fun marksFor(block: Int): FindMarks {
+        if (!finding || hits.isEmpty()) return FindMarks.NONE
+        val mine = hits.filter { it.block == block }
+        if (mine.isEmpty()) return FindMarks.NONE
+        return FindMarks(mine.map { it.range }, currentHit?.takeIf { it.block == block }?.range, hitBg, hitCurrentBg, hitCurrentFg)
+    }
+    fun closeFind() { finding = false; findText = "" }
+    BackHandler(enabled = finding) { closeFind() }
+    // A new search starts at the first hit at or after the cursor.
+    LaunchedEffect(findText) {
+        val c = state.caret()
+        findAt = if (c == null) 0 else FindInNote.startAt(hits, c.block, c.start)
+    }
+    LaunchedEffect(finding) { if (finding) { withFrameNanos { }; runCatching { findFocus.requestFocus() } } }
+    // Bring the current hit on screen.
+    LaunchedEffect(currentHit, viewport) {
+        val h = currentHit ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (h.block == FindInNote.TITLE) { scroll.animateScrollTo(0); return@LaunchedEffect }
+        val b = state.blocks.getOrNull(h.block) ?: return@LaunchedEffect
+        val layout = b.layout ?: return@LaunchedEffect
+        val field = b.coords?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val box = content[0]?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val at = (h.range.first + if (b.isCheck) 1 else 0).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
+        val rect = layout.getBoundingBox(at)
+        val top = box.localPositionOf(field, Offset(0f, rect.top)).y
+        val bottom = box.localPositionOf(field, Offset(0f, rect.bottom)).y
+        if (top >= scroll.value + caretMargin && bottom <= scroll.value + viewport - caretMargin) return@LaunchedEffect
+        scroll.animateScrollTo((top - viewport / 3f).toInt().coerceIn(0, scroll.maxValue))
+    }
+
     val baseClipboard = LocalClipboard.current
     val clipboard = remember(state, baseClipboard) { StyledClipboard(baseClipboard, state) }
+    remember(state) {
+        val watcher = ClipWatcher(ctx.getSystemService(android.content.ClipboardManager::class.java)) { vm.noteFormatReport(it) }
+        state.clipStyled = watcher::styled
+        state.report = { vm.noteFormatReport(it) }
+    }
     CompositionLocalProvider(LocalClipboard provides clipboard) {
     Scaffold(
         containerColor = bg,
         topBar = {
-            TopAppBar(
+            if (finding) TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = bg),
+                navigationIcon = { IconButton(onClick = { closeFind() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close find") } },
+                title = {
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (findText.isEmpty()) Text("Find in note", style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant.copy(alpha = .7f))
+                        BasicTextField(
+                            findText,
+                            onValueChange = { findText = it.replace("\n", " ") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleMedium.copy(color = textColor),
+                            cursorBrush = SolidColor(scheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { if (hits.isNotEmpty()) findAt = (findAt + 1) % hits.size }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(findFocus),
+                        )
+                    }
+                },
+                actions = {
+                    if (findText.isNotBlank()) Text(
+                        if (hits.isEmpty()) "0" else "${findAt.coerceIn(0, hits.size - 1) + 1}/${hits.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (hits.isEmpty()) scheme.error else scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    IconButton(onClick = { findAt = (findAt - 1 + hits.size) % hits.size }, enabled = hits.size > 1) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, "Previous match")
+                    }
+                    IconButton(onClick = { findAt = (findAt + 1) % hits.size }, enabled = hits.size > 1) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, "Next match")
+                    }
+                },
+            ) else TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = bg),
                 navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
                 title = {
@@ -495,6 +617,7 @@ fun EditorScreen(vm: AppViewModel) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { finding = true }) { Icon(Icons.Outlined.Search, "Find in note") }
                     IconButton(onClick = { state.undo(); push(true) }, enabled = state.canUndo) {
                         Icon(Icons.AutoMirrored.Outlined.Undo, "Undo")
                     }
@@ -666,6 +789,7 @@ fun EditorScreen(vm: AppViewModel) {
                         if (changed) push() else state.noteCaret()
                     },
                     textStyle = MaterialTheme.typography.headlineSmall.copy(color = textColor, fontWeight = FontWeight.SemiBold),
+                    visualTransformation = if (finding) FindTransformation(marksFor(FindInNote.TITLE)) else VisualTransformation.None,
                     cursorBrush = SolidColor(scheme.primary),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
@@ -710,10 +834,10 @@ fun EditorScreen(vm: AppViewModel) {
                 key(b.key) {
                     when {
                         b.isImage -> ImageBlockView(vm, b.source as Block.Image) { viewing = index }
-                        b.isCheck -> CheckRow(state, index, b, bodyStyle) { s -> push(s) }
+                        b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index)) { s -> push(s) }
                         else -> TextBlock(
                             state, index, b, bodyStyle, dark,
-                            showHint = state.blocks.size == 1, push = { s -> push(s) },
+                            showHint = state.blocks.size == 1, find = marksFor(index), push = { s -> push(s) },
                         )
                     }
                 }
@@ -843,7 +967,7 @@ private fun ImageBlockView(vm: AppViewModel, img: Block.Image, onClick: () -> Un
 @Composable
 private fun TextBlock(
     state: EditorState, index: Int, b: UiBlock, style: TextStyle, dark: Boolean, showHint: Boolean,
-    push: (Boolean) -> Unit,
+    find: FindMarks, push: (Boolean) -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         if (showHint && b.value.text.isEmpty()) {
@@ -854,7 +978,7 @@ private fun TextBlock(
             onValueChange = { v -> if (onTextChanged(state, b, v)) push(false) },
             onTextLayout = { b.layout = it },
             textStyle = style,
-            visualTransformation = SpanTransformation(b.spans, dark, MaterialTheme.colorScheme.primary),
+            visualTransformation = SpanTransformation(b.spans, dark, MaterialTheme.colorScheme.primary, find),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -895,8 +1019,15 @@ private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Bo
         ListOps.afterEnter(v.text, v.selection.start)?.let { r -> nv = TextFieldValue(r.text, TextRange(r.cursor)) }
     }
     // A paste of styled text (from Vault Notes or another app) keeps its own styles.
-    val paste = state.pasted?.let { p -> SpanOps.insertedAt(old.text, nv.text, p.text)?.let { at -> p to at } }
+    var paste = state.pasted?.let { p -> SpanOps.insertedAt(old.text, nv.text, p.text)?.let { at -> p to at } }
     state.pasted = null
+    if (paste == null && nv.text.length > old.text.length) {
+        // Pasted from the keyboard's clipboard bar? Only checked for longer pieces (not typed words).
+        val piece = SpanOps.insertedPiece(old.text, nv.text)
+        if (piece.length >= 8 || (piece.length >= 2 && '\n' in piece)) {
+            paste = state.clipStyled?.invoke()?.let { p -> SpanOps.insertedAt(old.text, nv.text, p.text)?.let { at -> p to at } }
+        }
+    }
     if (paste != null) {
         b.spans = SpanOps.clean(SpanOps.adjust(b.spans, old.text, nv.text, emptySet()) + SpanOps.shift(paste.first.spans, paste.second), nv.text.length)
     } else b.spans = SpanOps.adjust(b.spans, old.text, nv.text, state.typing)
@@ -913,11 +1044,10 @@ private class StyledClipboard(private val base: Clipboard, private val state: Ed
 
     override suspend fun getClipEntry(): ClipEntry? {
         val entry = base.getClipEntry()
-        state.pasted = try {
-            entry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-                ?.let { RichText.incoming(it.text, it.htmlText) }
-                ?.takeIf { it.spans.isNotEmpty() && it.text.length > 0 }
-        } catch (e: Exception) { null }
+        val data = entry?.clipData
+        val styled = try { data?.let { styledOf(it) } } catch (e: Exception) { null }
+        state.pasted = styled?.takeIf { it.spans.isNotEmpty() && it.text.isNotEmpty() }
+        if (data != null) runCatching { state.report?.invoke(clipReport("Pasted with Paste", data, styled)) }
         return entry
     }
 
@@ -935,8 +1065,60 @@ private class StyledClipboard(private val base: Clipboard, private val state: Ed
     }
 }
 
+private fun styledOf(data: ClipData): RichText.Styled? =
+    data.takeIf { it.itemCount > 0 }?.getItemAt(0)?.let { RichText.incoming(it.text, it.htmlText) }
+
+/** What a clipboard text carried (formatting only, no words): for Settings → "Formatting check". */
+private fun clipReport(how: String, data: ClipData, styled: RichText.Styled?): String = buildString {
+    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())
+    appendLine("$how at $time")
+    val d = data.description
+    appendLine("Clipboard types: ${(0 until d.mimeTypeCount).joinToString { d.getMimeType(it) }}" +
+        if (Build.VERSION.SDK_INT >= 31) ", styled: ${d.isStyledText}" else "")
+    if (data.itemCount > 0) {
+        val it0 = data.getItemAt(0)
+        appendLine("Text: ${RichText.spanSummary(it0.text)}")
+        appendLine("HTML: ${io.github.yashvanth1114.vaultnotes.share.HtmlStyles.summary(it0.htmlText)}")
+    }
+    append("Result: ")
+    append(
+        when {
+            styled == null -> "no text"
+            styled.spans.isEmpty() -> "no formatting found, pasted as plain text"
+            else -> "kept ${styled.spans.size} formatted part(s): " + styled.spans.map { it.style.name.lowercase() }.distinct().joinToString()
+        },
+    )
+}
+
+/**
+ * Reads the clipboard's styled text for [EditorState.clipStyled]: only when the clipboard says it holds HTML or
+ * styled text (so Android's "pasted from your clipboard" note is not shown for plain clips), once per new clip.
+ */
+private class ClipWatcher(private val cm: android.content.ClipboardManager, private val report: (String) -> Unit) {
+    private var stamp = Long.MIN_VALUE
+    private var cached: RichText.Styled? = null
+
+    fun styled(): RichText.Styled? = try {
+        val d = cm.primaryClipDescription
+        when {
+            d == null -> null
+            d.timestamp == stamp -> cached
+            else -> {
+                stamp = d.timestamp
+                val rich = d.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_HTML) || (Build.VERSION.SDK_INT >= 31 && d.isStyledText)
+                cached = if (!rich) null else cm.primaryClip?.let { data ->
+                    val s = styledOf(data)
+                    runCatching { report(clipReport("Pasted from the keyboard's clipboard", data, s)) }
+                    s?.takeIf { it.spans.isNotEmpty() && it.text.isNotEmpty() }
+                }
+                cached
+            }
+        }
+    } catch (e: Exception) { null }
+}
+
 @Composable
-private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyle, push: (Boolean) -> Unit) {
+private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyle, find: FindMarks, push: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
@@ -958,7 +1140,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
             onTextLayout = { b.layout = it },
-            visualTransformation = LinkTransformation(scheme.primary),
+            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1)), // after the ZW marker
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
