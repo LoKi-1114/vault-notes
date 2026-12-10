@@ -28,13 +28,13 @@ class MainActivity : FragmentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
-        if (savedInstanceState == null) window.decorView.post { vm.handleIntent(intent) }
+        if (savedInstanceState == null) window.decorView.post { vm.referrer = referrer; vm.handleIntent(intent) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        window.decorView.post { vm.handleIntent(intent) }
+        window.decorView.post { vm.referrer = referrer; vm.handleIntent(intent) }
     }
 
     override fun onStart() {
