@@ -202,12 +202,12 @@ transfer" (from iQOO Notes), and make sure the backup keeps formatting.
   Keyboard clipboard-bar pastes (plain commitText): `ClipWatcher` reads the clip only when it says HTML/styled
   (no "pasted from clipboard" toast for plain clips), once per clip timestamp; insertion ≥8 chars (or with \n) that
   equals the clip text gets its styles.
-- **Formatting check** (Settings): in-memory report of the last share/paste: sender package, action/type, extras
+- **Formatting check** (Settings): report (saved in files/format-report.txt, no note words) of the last share/paste: sender package, action/type, extras
   keys, span classes, HTML tags + formatting CSS (no words), ClipData, files, result. "Copy report" button.
   PURPOSE: we don't know what iQOO Notes sends. Notes say it shares as .txt and image = no formatting possible.
 - **Backup**: already kept everything (spans, checklist ticks, colour, pin, folder, reminder, drawings, locked,
   private). Now proven by `BackupKeepsFormattingTest`. 118 JVM tests pass.
-- NOT tested on device/emulator (ask first). APK `Downloads/VaultNotes-0.2.4.apk`, cert c32f00fc…596d.
+- EMULATOR-TESTED (user allowed): CSS share (bold/underline/rgb highlight) kept, find bar (3 hits, next, "hello world"→Hello(world)), report survives app close (fix: was in memory only). APK `Downloads/VaultNotes-0.2.4.apk`, cert c32f00fc…596d.
   `local.properties` (sdk.dir) recreated after the clone (git-ignored).
 
 ## Pick up here
