@@ -14,7 +14,8 @@ import java.util.Locale
  * - a word of 4+ letters not found exactly may be a typo of a word in the note (1 mistake, 2 for 8+ letters);
  * - "quoted words" must appear together, in that order;
  * - a query made only of symbols (like "(" or "#") is searched for as typed.
- * Results: notes where everything was found exactly come before typo matches; matches in the title rank higher.
+ * Results, best first: the words typed together as one piece ("driver for tomorrow") > all words in the order
+ * typed > all words somewhere > typo matches. Inside each of these, a match in the title ranks higher.
  */
 object Search {
 
@@ -67,6 +68,8 @@ object Search {
         val phrases: List<String>,
         /** Other spelling of a word still being typed (Korean: 불싳 on the way to 불시착 → also try 불시ᄎ). */
         val alt: Map<String, String> = emptyMap(),
+        /** The query words in the order typed (repeats kept), for ranking notes that have them together. */
+        val sequence: List<String> = words,
     ) {
         val isEmpty get() = words.isEmpty() && phrases.isEmpty() && raw.isEmpty()
 
@@ -93,10 +96,11 @@ object Search {
             }
             rest.append(c); i++
         }
-        val words = fold(rest.toString()).text.split(' ').filter { it.isNotEmpty() }.distinct()
+        val sequence = fold(rest.toString()).text.split(' ').filter { it.isNotEmpty() }
+        val words = sequence.distinct()
         val last = words.lastOrNull()
         val alt = if (last != null && !raw.endsWith(" ")) koreanAlt(last)?.let { mapOf(last to it) } ?: emptyMap() else emptyMap()
-        return Query(raw, words, phrases, alt)
+        return Query(raw, words, phrases, alt, sequence)
     }
 
     /** Final consonant jamo → (part that stays final, part that may start the next syllable). */
@@ -242,13 +246,89 @@ object Search {
         return level
     }
 
-    /** Ranking value: higher first. 0 = no match. */
+    /**
+     * Ranking value: higher first. 0 = no match, 2 = typo match, 4..9 = exact: 8-9 the query as typed (words
+     * together, in order), 6-7 all words in the typed order, 4-5 all words somewhere; the odd value = in the title.
+     */
     fun rank(q: Query, h: Haystack): Int = when (level(q, h)) {
         Level.NONE -> 0
-        Level.TYPO -> 1
-        Level.EXACT -> if (!q.literal && q.words.isNotEmpty() &&
-            q.words.all { exact(h.foldedTitle, it) || q.alt[it]?.let { a -> exact(h.foldedTitle, a) } == true }
-        ) 3 else 2
+        Level.TYPO -> 2
+        Level.EXACT -> {
+            if (q.literal || q.sequence.isEmpty()) 4
+            else {
+                val inTitle = tier(q, h.foldedTitle)
+                val tier = maxOf(inTitle, tier(q, h.foldedBody), 2)
+                tier * 2 + if (inTitle >= tier) 1 else 0
+            }
+        }
+    }
+
+    /**
+     * How closely [f] alone holds the query words: 4 = together as typed (starting at a word start), 3 = in the
+     * typed order, 2 = all of them somewhere, 0 = not all of them.
+     */
+    internal fun tier(q: Query, f: Folded): Int {
+        val seq = q.sequence
+        val last = seq.last()
+        fun has(w: String) = exact(f, w) || q.alt[w]?.let { exact(f, it) } == true
+        if (!seq.all(::has)) return 0
+        val lastAlt = q.alt[last]
+        val joined = seq.joinToString(" ")
+        val joinedAlt = lastAlt?.let { (seq.dropLast(1) + it).joinToString(" ") }
+        fun together(p: String) = atWordStart(f.text, p) || (seq.size > 1 && atWordStart(f.compact.text, p.replace(" ", ""), anywhere = true))
+        if (together(joined) || (joinedAlt != null && together(joinedAlt))) return 4
+        if (seq.size > 1 && (inOrder(f.text, seq) || (lastAlt != null && inOrder(f.text, seq.dropLast(1) + lastAlt)))) return 3
+        return 2
+    }
+
+    /** [p] found in [text] starting at the start of a word (or anywhere, when [anywhere]). */
+    private fun atWordStart(text: String, p: String, anywhere: Boolean = false): Boolean {
+        if (p.isEmpty()) return false
+        var i = text.indexOf(p)
+        while (i >= 0) {
+            if (anywhere || i == 0 || text[i - 1] == ' ') return true
+            i = text.indexOf(p, i + 1)
+        }
+        return false
+    }
+
+    /** Every word of [seq] found in [text], each after the one before it. */
+    private fun inOrder(text: String, seq: List<String>): Boolean {
+        var from = 0
+        for (w in seq) {
+            val i = text.indexOf(w, from)
+            if (i < 0) return false
+            from = i + w.length
+        }
+        return true
+    }
+
+    /**
+     * Where the query as typed sits in [text] (original indexes): the words together, else null. Used to jump to the
+     * best place in a note opened from the search results.
+     */
+    fun together(q: Query, text: String): IntRange? {
+        if (q.literal || q.sequence.isEmpty() || text.isEmpty()) return null
+        val f = fold(text)
+        val seq = q.sequence
+        val tries = listOfNotNull(seq, q.alt[seq.last()]?.let { seq.dropLast(1) + it })
+        for (s in tries) {
+            val p = s.joinToString(" ")
+            var i = f.text.indexOf(p)
+            var fallback = -1
+            while (i >= 0) {
+                if (i == 0 || f.text[i - 1] == ' ') return f.original(i, i + p.length)
+                if (fallback < 0) fallback = i
+                i = f.text.indexOf(p, i + 1)
+            }
+            if (fallback >= 0) return f.original(fallback, fallback + p.length)
+            if (s.size > 1) {
+                val c = p.replace(" ", "")
+                val j = f.compact.text.indexOf(c)
+                if (j >= 0) return f.compact.original(j, j + c.length)
+            }
+        }
+        return null
     }
 
     private fun containsPhrase(f: Folded, p: String) = f.text.contains(p) || f.compact.text.contains(p.replace(" ", ""))

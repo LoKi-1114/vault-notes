@@ -74,6 +74,8 @@ class EditorSession(val vault: Boolean, initial: Note, var lockKey: SecretKey?) 
     var note by mutableStateOf(initial)
     internal var lastSaved: Note? = if (initial.id != 0L) initial else null
     val isNew = initial.id == 0L
+    /** Opened from the search results with this query: the editor scrolls to the match and flashes it once. */
+    var jumpTo: String? = null
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -964,18 +966,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         push(Screen.Editor)
     }
 
-    fun openNote(vault: Boolean, listed: Note) = openById(vault, listed.id)
+    fun openNote(vault: Boolean, listed: Note) =
+        openById(vault, listed.id, (if (vault) vaultQuery else query).takeIf { it.isNotBlank() })
 
-    private fun openById(vault: Boolean, id: Long) {
+    private fun openById(vault: Boolean, id: Long, jumpTo: String? = null) {
         if (vault) {
-            editor = EditorSession(true, vaultAll.firstOrNull { it.id == id } ?: return, null)
+            editor = EditorSession(true, vaultAll.firstOrNull { it.id == id } ?: return, null).also { it.jumpTo = jumpTo }
             push(Screen.Editor)
             return
         }
         viewModelScope.launch {
             val stored = withContext(Dispatchers.IO) { publicStore.get(id) } ?: run { say("That note no longer exists"); return@launch }
             if (!stored.note.locked) {
-                editor = EditorSession(false, stored.note, null)
+                editor = EditorSession(false, stored.note, null).also { it.jumpTo = jumpTo }
                 push(Screen.Editor)
                 return@launch
             }
@@ -986,6 +989,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
             openLocked(stored, key)
+            editor?.takeIf { it.note.id == id }?.jumpTo = jumpTo
         }
     }
 

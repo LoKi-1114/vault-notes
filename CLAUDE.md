@@ -210,7 +210,23 @@ transfer" (from iQOO Notes), and make sure the backup keeps formatting.
 - EMULATOR-TESTED (user allowed): CSS share (bold/underline/rgb highlight) kept, find bar (3 hits, next, "hello world"→Hello(world)), report survives app close (fix: was in memory only). APK `Downloads/VaultNotes-0.2.4.apk`, cert c32f00fc…596d.
   `local.properties` (sdk.dir) recreated after the clone (git-ignored).
 
+## Session 8 (2026-12-10) — version 0.2.5 (code 7): search ranks the typed phrase first, jump to the match
+User asked: searching "driver for tomorrow" must put the note with those words together first (not notes with
+"river" or "for t"), and tapping a result must scroll to the match and highlight it for a moment.
+- **Ranking** (`Search.rank`, `Search.tier`, `Query.sequence` = words as typed, repeats kept): 0 none, 2 typo,
+  exact 4..9: 8-9 words together as typed starting at a word start (or with spaces ignored), 6-7 all words in typed
+  order, 4-5 all words somewhere; +1 when that tier is reached in the title alone. Last word's Korean alt counted.
+- **Jump**: `EditorSession.jumpTo` = list/private query when a note is opened from search (also locked notes after
+  unlock). `FindInNote.best` = words together (`Search.together`) > first hit in the first block with all words >
+  first hit. Editor `LaunchedEffect(session)` waits up to 60 frames for layout, scrolls (shared `showHit`, a third from
+  the top), flashes the range (tertiary 45 % alpha, 1.8 s, then fades 0.9 s); typing in that block ends it at once.
+- `SearchOrderTest` (6); 124 JVM tests pass. NOT emulator-tested (no OK asked; user wanted push + clean-up at once).
+- Signing key: the user asked to MOVE `~/.android/debug.keystore` to `C:\Claude Projects\Vault Notes\` (that folder
+  now holds only the key). To build again: clone the repo elsewhere or into that folder, and copy the keystore back to
+  `~/.android/debug.keystore` (or point signingConfigs.debug at it) before building, or updates won't install.
+
 ## Pick up here
+0000000. Ask how 0.2.5 search feels on the phone (order of results, jump + flash). APK on GitHub release v0.2.5.
 000000. Give the user 0.2.4. Ask them to share a formatted note from iQOO Notes (and copy/paste one), then send the
      Settings → Formatting check report. If it says plain / .txt / image, iQOO sends no formatting: say so plainly.
      If it lists unknown span classes or CSS, map them in RichText/HtmlStyles. 0.2.4 is pushed and on GitHub
