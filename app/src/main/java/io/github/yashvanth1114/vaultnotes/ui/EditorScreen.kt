@@ -163,6 +163,11 @@ import io.github.yashvanth1114.vaultnotes.data.Style
 import io.github.yashvanth1114.vaultnotes.ui.theme.LocalDark
 import io.github.yashvanth1114.vaultnotes.ui.theme.noteBackground
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancelChildren
 import java.io.File
 
 /** Checklist fields start with this invisible character, so a backspace at the start can be noticed. */
@@ -534,7 +539,16 @@ fun EditorScreen(vm: AppViewModel) {
     val hitBg = scheme.tertiaryContainer
     val hitCurrentBg = scheme.tertiary
     val hitCurrentFg = scheme.onTertiary
+    // ---- opened from the search results: jump to the match and flash it for a moment
+    var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
+    val flashAlpha = remember { Animatable(0f) }
+    val flashBg = scheme.tertiary
     fun marksFor(block: Int): FindMarks {
+        val f = flash
+        if (!finding && f != null && f.block == block) {
+            val bg = flashBg.copy(alpha = .45f * flashAlpha.value)
+            return FindMarks(listOf(f.range), f.range, bg, bg, Color.Unspecified)
+        }
         if (!finding || hits.isEmpty()) return FindMarks.NONE
         val mine = hits.filter { it.block == block }
         if (mine.isEmpty()) return FindMarks.NONE
@@ -548,21 +562,53 @@ fun EditorScreen(vm: AppViewModel) {
         findAt = if (c == null) 0 else FindInNote.startAt(hits, c.block, c.start)
     }
     LaunchedEffect(finding) { if (finding) { withFrameNanos { }; runCatching { findFocus.requestFocus() } } }
-    // Bring the current hit on screen.
-    LaunchedEffect(currentHit, viewport) {
-        val h = currentHit ?: return@LaunchedEffect
-        withFrameNanos { }
-        if (h.block == FindInNote.TITLE) { scroll.animateScrollTo(0); return@LaunchedEffect }
-        val b = state.blocks.getOrNull(h.block) ?: return@LaunchedEffect
-        val layout = b.layout ?: return@LaunchedEffect
-        val field = b.coords?.takeIf { it.isAttached } ?: return@LaunchedEffect
-        val box = content[0]?.takeIf { it.isAttached } ?: return@LaunchedEffect
+    /** Scrolls [h] on screen (a third from the top). False when the block isn't laid out yet. */
+    suspend fun showHit(h: FindInNote.Hit, animate: Boolean = true): Boolean {
+        if (h.block == FindInNote.TITLE) { if (animate) scroll.animateScrollTo(0) else scroll.scrollTo(0); return true }
+        val b = state.blocks.getOrNull(h.block) ?: return true
+        val layout = b.layout ?: return false
+        val field = b.coords?.takeIf { it.isAttached } ?: return false
+        val box = content[0]?.takeIf { it.isAttached } ?: return false
+        if (viewport <= 0) return false
         val at = (h.range.first + if (b.isCheck) 1 else 0).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
         val rect = layout.getBoundingBox(at)
         val top = box.localPositionOf(field, Offset(0f, rect.top)).y
         val bottom = box.localPositionOf(field, Offset(0f, rect.bottom)).y
-        if (top >= scroll.value + caretMargin && bottom <= scroll.value + viewport - caretMargin) return@LaunchedEffect
-        scroll.animateScrollTo((top - viewport / 3f).toInt().coerceIn(0, scroll.maxValue))
+        if (top >= scroll.value + caretMargin && bottom <= scroll.value + viewport - caretMargin) return true
+        val to = (top - viewport / 3f).toInt().coerceIn(0, scroll.maxValue)
+        if (animate) scroll.animateScrollTo(to) else scroll.scrollTo(to)
+        return true
+    }
+    // Bring the current hit on screen.
+    LaunchedEffect(currentHit, viewport) {
+        val h = currentHit ?: return@LaunchedEffect
+        withFrameNanos { }
+        showHit(h)
+    }
+    // Opened from the search results: go to the best match once, flash it, then let it fade.
+    LaunchedEffect(session) {
+        val q = session.jumpTo ?: return@LaunchedEffect
+        session.jumpTo = null
+        val h = FindInNote.best(q, state.title.text, state.blocks.map { if (it.isImage) null else it.text }) ?: return@LaunchedEffect
+        var placed = false
+        for (i in 0 until 60) { // wait (up to ~1 s) for the note to be laid out
+            withFrameNanos { }
+            if (showHit(h, animate = false)) { placed = true; break }
+        }
+        if (!placed) return@LaunchedEffect
+        val textNow = if (h.block == FindInNote.TITLE) state.title.text else state.blocks.getOrNull(h.block)?.text
+        flashAlpha.snapTo(1f)
+        flash = h
+        launch {
+            // Typing in that place ends the flash at once (the marked range would no longer fit the text).
+            snapshotFlow { if (h.block == FindInNote.TITLE) state.title.text else state.blocks.getOrNull(h.block)?.text }
+                .first { it != textNow }
+            flash = null
+        }
+        delay(1800)
+        flashAlpha.animateTo(0f, tween(900))
+        flash = null
+        coroutineContext.cancelChildren()
     }
 
     val baseClipboard = LocalClipboard.current
