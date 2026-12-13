@@ -14,8 +14,9 @@ import java.util.Locale
  * - a word of 4+ letters not found exactly may be a typo of a word in the note (1 mistake, 2 for 8+ letters);
  * - "quoted words" must appear together, in that order;
  * - a query made only of symbols (like "(" or "#") is searched for as typed.
- * Results, best first: the words typed together as one piece ("driver for tomorrow") > all words in the order
- * typed > all words somewhere > typo matches. Inside each of these, a match in the title ranks higher.
+ * Results, best first: the query as a whole piece ("ABC-482", not "ABC-4823"; "driver for tomorrow") > the words
+ * together but the last one longer in the note ("ABC-4823") > all words in the order typed > all words somewhere >
+ * typo matches. Inside each of these, a match in the title ranks higher.
  */
 object Search {
 
@@ -247,8 +248,9 @@ object Search {
     }
 
     /**
-     * Ranking value: higher first. 0 = no match, 2 = typo match, 4..9 = exact: 8-9 the query as typed (words
-     * together, in order), 6-7 all words in the typed order, 4-5 all words somewhere; the odd value = in the title.
+     * Ranking value: higher first. 0 = no match, 2 = typo match, 4..11 = exact: 10-11 the query as a whole piece,
+     * 8-9 the words together as typed but the last one only the start of a longer word, 6-7 all words in the typed
+     * order, 4-5 all words somewhere; the odd value = in the title.
      */
     fun rank(q: Query, h: Haystack): Int = when (level(q, h)) {
         Level.NONE -> 0
@@ -264,8 +266,9 @@ object Search {
     }
 
     /**
-     * How closely [f] alone holds the query words: 4 = together as typed (starting at a word start), 3 = in the
-     * typed order, 2 = all of them somewhere, 0 = not all of them.
+     * How closely [f] alone holds the query words: 5 = the query as a whole piece (whole words, together, in order;
+     * spaces and punctuation between them don't matter), 4 = together as typed (starting at a word start), 3 = in
+     * the typed order, 2 = all of them somewhere, 0 = not all of them.
      */
     internal fun tier(q: Query, f: Folded): Int {
         val seq = q.sequence
@@ -275,10 +278,24 @@ object Search {
         val lastAlt = q.alt[last]
         val joined = seq.joinToString(" ")
         val joinedAlt = lastAlt?.let { (seq.dropLast(1) + it).joinToString(" ") }
+        if (wholePiece(f.text, joined) != null || (joinedAlt != null && wholePiece(f.text, joinedAlt) != null)) return 5
         fun together(p: String) = atWordStart(f.text, p) || (seq.size > 1 && atWordStart(f.compact.text, p.replace(" ", ""), anywhere = true))
         if (together(joined) || (joinedAlt != null && together(joinedAlt))) return 4
         if (seq.size > 1 && (inOrder(f.text, seq) || (lastAlt != null && inOrder(f.text, seq.dropLast(1) + lastAlt)))) return 3
         return 2
+    }
+
+    /**
+     * Where [p] (folded query words, space-separated) sits in folded [text] as whole words: starting at a word start,
+     * ending at a word end, with or without spaces between its letters ("abc 482" finds "abc 482" and "abc482",
+     * not "abc 4823" or "xabc 482"). Folded range [first, last], or null.
+     */
+    internal fun wholePiece(text: String, p: String): IntRange? {
+        val letters = p.replace(" ", "")
+        if (letters.isEmpty()) return null
+        val body = letters.map { Regex.escape(it.toString()) }.joinToString(" ?")
+        val m = Regex("(?<![^ ])$body(?![^ ])").find(text) ?: return null
+        return m.range
     }
 
     /** [p] found in [text] starting at the start of a word (or anywhere, when [anywhere]). */
@@ -307,11 +324,13 @@ object Search {
      * Where the query as typed sits in [text] (original indexes): the words together, else null. Used to jump to the
      * best place in a note opened from the search results.
      */
-    fun together(q: Query, text: String): IntRange? {
+    fun together(q: Query, text: String, wholeOnly: Boolean = false): IntRange? {
         if (q.literal || q.sequence.isEmpty() || text.isEmpty()) return null
         val f = fold(text)
         val seq = q.sequence
         val tries = listOfNotNull(seq, q.alt[seq.last()]?.let { seq.dropLast(1) + it })
+        for (s in tries) wholePiece(f.text, s.joinToString(" "))?.let { return f.original(it.first, it.last + 1) }
+        if (wholeOnly) return null
         for (s in tries) {
             val p = s.joinToString(" ")
             var i = f.text.indexOf(p)

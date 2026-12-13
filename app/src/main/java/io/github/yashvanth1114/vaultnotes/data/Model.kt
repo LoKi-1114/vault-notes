@@ -67,13 +67,50 @@ fun List<Note>.sortedFor(order: SortOrder): List<Note> {
     val byOrder = when (order) {
         SortOrder.EDITED -> sortedByDescending { it.updated }
         SortOrder.CREATED -> sortedByDescending { it.created }
-        // Collator: proper alphabetical order for every language (가나다, あいう, Thai, accents...).
-        SortOrder.TITLE -> java.text.Collator.getInstance().let { col ->
-            col.strength = java.text.Collator.SECONDARY
-            sortedWith(compareBy(col) { it.title.ifBlank { it.plainText }.trim() })
-        }
+        SortOrder.TITLE -> NaturalOrder().let { order -> sortedWith(compareBy(order) { it.title.ifBlank { it.plainText }.trim() }) }
     }
     return byOrder.sortedByDescending { it.pinned } // stable: pinned first, order kept inside groups
+}
+
+/**
+ * Title order the way people count: "Note 2" before "Note 10". Runs of digits compare by their value (leading zeros
+ * ignored, then fewer zeros first); the text between them compares with a Collator, so every language keeps its
+ * proper alphabetical order (가나다, あいう, Thai, accents...).
+ */
+class NaturalOrder : Comparator<String> {
+    private val col = java.text.Collator.getInstance().apply { strength = java.text.Collator.SECONDARY }
+
+    private fun chunks(s: String): List<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < s.length) {
+            val digit = Character.isDigit(s[i])
+            var j = i + 1
+            while (j < s.length && Character.isDigit(s[j]) == digit) j++
+            out += s.substring(i, j); i = j
+        }
+        return out
+    }
+
+    override fun compare(a: String, b: String): Int {
+        val x = chunks(a); val y = chunks(b)
+        for (k in 0 until minOf(x.size, y.size)) {
+            val p = x[k]; val q = y[k]
+            val c = if (Character.isDigit(p[0]) && Character.isDigit(q[0])) compareNumbers(p, q) else col.compare(p, q)
+            if (c != 0) return c
+        }
+        return if (x.size != y.size) x.size.compareTo(y.size) else col.compare(a, b)
+    }
+
+    private fun compareNumbers(p: String, q: String): Int {
+        val a = p.trimStart('0', '٠', '०'); val b = q.trimStart('0', '٠', '०')
+        if (a.length != b.length) return a.length.compareTo(b.length)
+        for (i in a.indices) {
+            val c = Character.digit(a[i], 10).compareTo(Character.digit(b[i], 10))
+            if (c != 0) return c
+        }
+        return p.length.compareTo(q.length)
+    }
 }
 
 /** True if this note matches [query] (see [Search]). */

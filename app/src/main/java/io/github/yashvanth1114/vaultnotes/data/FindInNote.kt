@@ -24,12 +24,13 @@ object FindInNote {
 
     /**
      * The best place to show for a note opened from the search results: where the query sits as typed (words
-     * together), else the first hit in the first part (title or block) that has all the words, else the first hit.
+     * together; the query as a whole piece first), else the first hit in the first part (title or block) that has all the words, else the first hit.
      */
     fun best(query: String, title: String, texts: List<String?>): Hit? {
         val q = Search.parse(query)
         if (q.isEmpty) return null
         val parts = listOf(TITLE to title) + texts.mapIndexedNotNull { i, t -> if (t.isNullOrEmpty()) null else i to t }
+        for ((i, t) in parts) Search.together(q, t, wholeOnly = true)?.let { return Hit(i, it) }
         for ((i, t) in parts) Search.together(q, t)?.let { return Hit(i, it) }
         val hits = find(query, title, texts)
         if (!q.literal && q.sequence.isNotEmpty()) for ((i, t) in parts) {

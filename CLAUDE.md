@@ -225,7 +225,25 @@ User asked: searching "driver for tomorrow" must put the note with those words t
   now holds only the key). To build again: clone the repo elsewhere or into that folder, and copy the keystore back to
   `~/.android/debug.keystore` (or point signingConfigs.debug at it) before building, or updates won't install.
 
+## Session 9 (2026-12-13) — version 0.2.6 (code 8): whole-phrase search first, number-aware title sort
+Problem in 0.2.5: searching a code like "ABC-482" listed longer codes ("ABC-4823") first.
+Cause: tier 4 ("together as typed") also matched when the last word was only the START of a longer word, so
+"ABC-4823"/"ABC-4820" tied with "ABC-482" and the list's own sort order decided.
+- Search.tier now has tier 5 = the query as a whole piece (`Search.wholePiece`: word start + word end, spaces/punct
+  between letters optional, so "ABC-482", "ABC 482", "ABC482" all count; "ABC-4823" doesn't). Rank is now 4..11
+  (10-11 whole piece). Everything else is still listed below, as before.
+- FindInNote.best / Search.together(wholeOnly): tapping a result jumps to the whole match before a longer one.
+- Title sort: `NaturalOrder` comparator in Model.kt (digit runs by value, text by Collator) → Note 1, 2, 3 … 10.
+  Used by sortedFor(TITLE), so both normal and private notes get it.
+- Tests: WholeMatchAndTitleSortTest (130 tests pass). Release APK in Downloads as VaultNotes-0.2.6.apk: same
+  package + same signing cert (c32f00fc…) as 0.2.5, no database change → installs over 0.2.5, notes kept.
+  NOT emulator-tested. Pushed + GitHub release v0.2.6 with the APK (checksum verified); local clone, Downloads APK
+  and the ~/.android key copy deleted at the user's request (key only in C:\Claude Projects\Vault Notes).
+- Build setup after a fresh clone: local.properties with sdk.dir (git-ignored) and copy
+  C:\Claude Projects\Vault Notes\debug.keystore to ~/.android/debug.keystore (delete that copy again when done).
+
 ## Pick up here
+00000000. Ask how 0.2.6 feels on the phone: "ABC-482" first, title sort Note 1, 2 … 10. APK on GitHub release v0.2.6.
 0000000. Ask how 0.2.5 search feels on the phone (order of results, jump + flash). APK on GitHub release v0.2.5.
 000000. Give the user 0.2.4. Ask them to share a formatted note from iQOO Notes (and copy/paste one), then send the
      Settings → Formatting check report. If it says plain / .txt / image, iQOO sends no formatting: say so plainly.
