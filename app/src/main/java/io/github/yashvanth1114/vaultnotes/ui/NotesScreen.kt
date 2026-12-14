@@ -67,6 +67,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,8 +89,21 @@ import io.github.yashvanth1114.vaultnotes.share.ShareFormat
 @Composable
 fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     val prefs by vm.prefs.collectAsState()
-    val list: List<Note> = if (vault) vm.vaultNotes(prefs.vaultSort) else vm.notes
     val query = if (vault) vm.vaultQuery else vm.query
+    // Private notes are sorted and searched in the background (long notes made typing in the search bar lag).
+    // The first frame is worked out at once without a search (cheap), so the list doesn't flash "No notes".
+    val vaultAll = if (vault) vm.vaultSnapshot else emptyList()
+    val vaultFolder = vm.vaultFolder
+    val vaultView by produceState(
+        remember(vault) { if (vault) vm.vaultView(vaultAll, prefs.vaultSort, vaultFolder, "") else AppViewModel.ListView(emptyList(), emptyMap()) },
+        vault, vaultAll, prefs.vaultSort, vaultFolder, query,
+    ) {
+        if (!vault) return@produceState
+        if (query.isNotBlank()) delay(150) // wait for the next letter
+        value = withContext(Dispatchers.Default) { vm.vaultView(vaultAll, prefs.vaultSort, vaultFolder, query) }
+    }
+    val list: List<Note> = if (vault) vaultView.notes else vm.notes
+    val matches = if (vault) vaultView.matches else vm.noteMatches
     var selection by remember(vault) { mutableStateOf(emptySet<Long>()) }
     val selecting = selection.isNotEmpty()
     // Drop selected ids that are gone (deleted, moved).
@@ -312,6 +329,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                     onLongClick = { n -> selection = selection + n.id },
                     thumb = { n -> vm.thumbnail(vault, n) },
                     query = query,
+                    matches = matches,
                     position = if (vault) vm.vaultListPosition else vm.listPosition,
                 )
             }
@@ -395,13 +413,13 @@ private fun NotesGrid(
     onLongClick: (Note) -> Unit,
     thumb: (suspend (Note) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
     query: String = "",
+    matches: Map<Long, io.github.yashvanth1114.vaultnotes.data.Search.CardMatch> = emptyMap(),
     position: ListPosition = remember { ListPosition() },
 ) {
     // While searching the list is ranked (best match first), so it is not split into pinned / others.
     val searching = query.isNotBlank()
     val pinned = if (searching) emptyList() else list.filter { it.pinned }
     val others = if (searching) list else list.filter { !it.pinned }
-    val q = remember(query) { io.github.yashvanth1114.vaultnotes.data.Search.parse(query) }
     // Kept in the view model, so coming back from a note returns to the same place in the list.
     val gridState = position.grid
     // A newly pinned note goes to the top: scroll there so it doesn't vanish above the screen.
@@ -433,9 +451,9 @@ private fun NotesGrid(
             )
         }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Pinned")
-        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
+        items(pinned, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, searching = searching, match = matches[n.id]) }
         if (pinned.isNotEmpty() && others.isNotEmpty()) header("Others")
-        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, query = q) }
+        items(others, key = { it.id }) { n -> NoteCard(n, n.id in selection, { onClick(n) }, { onLongClick(n) }, thumb = thumb?.let { t -> { t(n) } }, searching = searching, match = matches[n.id]) }
     }
     // In the 12 dp gap at the right of the cards, so it never covers a note.
     VerticalScrollbar(rememberScrollbarAdapter(gridState), Modifier.align(Alignment.CenterEnd))

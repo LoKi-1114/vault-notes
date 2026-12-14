@@ -105,7 +105,9 @@ fun NoteCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     thumb: (suspend () -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
-    query: Search.Query? = null,
+    searching: Boolean = false,
+    // Worked out in the background with the list: the card itself never scans the note's text.
+    match: Search.CardMatch? = null,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(18.dp)
@@ -142,7 +144,7 @@ fun NoteCard(
         } else if (note.title.isNotBlank()) {
             val title = note.title.trim()
             Text(
-                if (query == null || query.isEmpty) AnnotatedString(title) else highlighted(title, Search.highlights(query, title)),
+                if (match == null || match.title.isEmpty()) AnnotatedString(title) else highlighted(title, match.title),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -159,9 +161,7 @@ fun NoteCard(
                 Text("Locked note", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
         } else {
-            val snip = remember(note.id, note.updated, query) {
-                if (query == null || query.isEmpty) null else Search.snippet(query, note.plainText)
-            }
+            val snip = if (searching) match?.snippet else null
             if (snip != null) {
                 Text(
                     highlighted(snip.first, snip.second),
@@ -175,10 +175,7 @@ fun NoteCard(
         }
         Spacer(Modifier.height(8.dp))
         // While searching: how many places in the note match (the note opens at the closest one, with arrows for the rest).
-        val matches = remember(note.id, note.updated, query) {
-            if (query == null || query.isEmpty || note.locked) 0
-            else Search.rankedHits(query, note.title).size + Search.rankedHits(query, note.plainText).size
-        }
+        val matches = if (searching && !note.locked) match?.count ?: 0 else 0
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 friendlyDate(ctx, note.updated),
@@ -238,6 +235,9 @@ private fun highlighted(text: String, ranges: List<IntRange>): AnnotatedString {
     }
 }
 
+/** Most characters of one block a card lays out. */
+private const val PREVIEW_CHARS = 1500
+
 @Composable
 private fun NotePreview(note: Note) {
     val scheme = MaterialTheme.colorScheme
@@ -253,14 +253,16 @@ private fun NotePreview(note: Note) {
         when (b) {
             is Block.Text -> {
                 val take = (maxLines - lines).coerceAtMost(7)
+                // A card shows a few lines: lay out only the start of a long note, not all of it.
+                val shown = b.text.take(PREVIEW_CHARS).trim()
                 Text(
-                    b.text.trim(),
+                    shown,
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurface.copy(alpha = .85f),
                     maxLines = take,
                     overflow = TextOverflow.Ellipsis,
                 )
-                lines += minOf(take, b.text.trim().count { it == '\n' } + 1)
+                lines += minOf(take, shown.count { it == '\n' } + 1)
             }
             is Block.Image -> Unit
             is Block.Check -> {
@@ -273,7 +275,7 @@ private fun NotePreview(note: Note) {
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        b.text,
+                        b.text.take(PREVIEW_CHARS),
                         style = MaterialTheme.typography.bodyMedium.copy(
                             textDecoration = if (b.done) TextDecoration.LineThrough else null,
                         ),

@@ -258,7 +258,28 @@ places, open it with a PDF/Word-style n/m bar with arrows, closest match first.
 - Tests: `RankedFindTest` (3); SearchTest snippet now expects the phrase as one range. 133 JVM tests pass.
   NOT emulator-tested. APK signed c32f00fc…596d. Pushed + GitHub release v0.2.7; local clone deleted (user asked).
 
+## Session 11 (2026-12-14) — version 0.2.8 (code 10): search no longer lags (cloud session, not built into an APK)
+User: typing in the search bar lagged ~0.5 s with long notes (no length limit in this app). Phone-wide stutter turned
+out to be the phone (fine with the app closed).
+- Cause: every visible `NoteCard` ran `Search.snippet` + two `rankedHits` on the MAIN thread for every letter; each
+  folded the note's whole text again (fold is NFKD per code point). Private search (`vaultNotes()`) sorted + searched
+  every private note during composition. `refresh()` also redrew the home-screen widget on every search letter.
+- Fix: `Search.cardMatch(q, haystack, locked)` → `CardMatch(title marks, snippet, count)` using the folded text already
+  cached in `SearchCache` (`rankedHits`/`highlights` take an optional `Folded`). Public: worked out in `refresh()` on IO
+  → `vm.noteMatches`. Private: `NotesScreen` `produceState` on Dispatchers.Default (150 ms debounce while searching)
+  calling `vm.vaultView(all, sort, folder, query)`; first frame worked out at once without search (no "No notes" flash);
+  `vaultView` clears the vault search cache if the vault was locked meanwhile. Cards take `searching` + `match`, never scan text.
+  `rankedHits` overlap check now a TreeMap (was O(n²) with thousands of hits). Widget only redraws when notes change
+  (`refresh(widget = false)` for search/folder). Card previews lay out at most 1500 chars per block. Title sort builds
+  each key once.
+- `SearchSpeedTest` (3): cards identical to the old code for 16 queries (Korean, typos, literal, phrase, locked); title
+  sort unchanged; 500k-char note: old card 130-150 ms on the screen thread (server CPU; a phone is slower), now 0 ms there.
+  136 JVM tests pass. NOT device/emulator-tested. Built in a Claude Code cloud session (no signing key there): the APK
+  must be built on the PC with the debug keystore from C:\Claude Projects\Vault Notes (see Session 9), else it won't
+  install as an update.
+
 ## Pick up here
+0000000000. Build 0.2.8 on the PC (key!), give the user the APK, ask whether search typing is instant now.
 000000000. Ask how 0.2.7 feels: list stays in place after Back, search preview shows the phrase, find bar n/m from search.
 00000000. Ask how 0.2.6 feels on the phone: "ABC-482" first, title sort Note 1, 2 … 10. APK on GitHub release v0.2.6.
 0000000. Ask how 0.2.5 search feels on the phone (order of results, jump + flash). APK on GitHub release v0.2.5.
