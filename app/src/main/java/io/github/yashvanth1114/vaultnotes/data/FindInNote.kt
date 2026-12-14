@@ -7,19 +7,25 @@ package io.github.yashvanth1114.vaultnotes.data
  */
 object FindInNote {
 
-    /** One hit: [block] is the block index ([TITLE] for the title), [range] is in that block's text. */
-    data class Hit(val block: Int, val range: IntRange)
+    /**
+     * One hit: [block] is the block index ([TITLE] for the title), [range] is in that block's text, [closeness] is
+     * how close it is to the query (Search.HIT_*: the query as typed > words together > a whole word > part of a word).
+     */
+    data class Hit(val block: Int, val range: IntRange, val closeness: Int = Search.HIT_WORD)
 
     const val TITLE = -1
 
-    /** Hits in reading order: the title first, then each block's text (pictures have none). */
+    /**
+     * Every hit, closest match first: the query as typed (all of those, in reading order), then the words
+     * together, then single words, then parts of words / typos. Inside each group: the title, then each block's text.
+     */
     fun find(query: String, title: String, texts: List<String?>): List<Hit> {
         val q = Search.parse(query)
         if (q.isEmpty) return emptyList()
         val out = ArrayList<Hit>()
-        Search.highlights(q, title).forEach { out += Hit(TITLE, it) }
-        texts.forEachIndexed { i, t -> if (!t.isNullOrEmpty()) Search.highlights(q, t).forEach { out += Hit(i, it) } }
-        return out
+        Search.rankedHits(q, title).forEach { (r, c) -> out += Hit(TITLE, r, c) }
+        texts.forEachIndexed { i, t -> if (!t.isNullOrEmpty()) Search.rankedHits(q, t).forEach { (r, c) -> out += Hit(i, r, c) } }
+        return out.sortedWith(compareByDescending<Hit> { it.closeness }.thenBy { it.block }.thenBy { it.range.first })
     }
 
     /**
@@ -39,9 +45,13 @@ object FindInNote {
         return hits.firstOrNull()
     }
 
-    /** The hit to start at: the first one at or after [block]/[offset] (where the reader is), else the first. */
+    /**
+     * The hit to start at: among the closest matches, the first one at or after [block]/[offset] (where the reader
+     * is), else the first.
+     */
     fun startAt(hits: List<Hit>, block: Int, offset: Int): Int {
-        val i = hits.indexOfFirst { it.block > block || (it.block == block && it.range.last >= offset) }
+        val best = hits.firstOrNull()?.closeness ?: return 0
+        val i = hits.indexOfFirst { it.closeness == best && (it.block > block || (it.block == block && it.range.last >= offset)) }
         return if (i < 0) 0 else i
     }
 }

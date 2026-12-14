@@ -290,12 +290,62 @@ object Search {
      * ending at a word end, with or without spaces between its letters ("abc 482" finds "abc 482" and "abc482",
      * not "abc 4823" or "xabc 482"). Folded range [first, last], or null.
      */
-    internal fun wholePiece(text: String, p: String): IntRange? {
+    internal fun wholePiece(text: String, p: String): IntRange? = wholeRegex(p)?.find(text)?.range
+
+    private fun wholeRegex(p: String): Regex? {
         val letters = p.replace(" ", "")
         if (letters.isEmpty()) return null
         val body = letters.map { Regex.escape(it.toString()) }.joinToString(" ?")
-        val m = Regex("(?<![^ ])$body(?![^ ])").find(text) ?: return null
-        return m.range
+        return Regex("(?<![^ ])$body(?![^ ])")
+    }
+
+    /** How close one hit is to the query; higher is closer. */
+    const val HIT_WHOLE = 4   // the query as a whole piece ("you are my glory")
+    const val HIT_TOGETHER = 3 // the words together, the last one longer or spaces ignored ("you are my glorys")
+    const val HIT_WORD = 2    // one query word as a whole word ("my")
+    const val HIT_PART = 1    // a query word inside a longer word ("Mydramalist") or a typo
+
+    /**
+     * Every hit of [q] in [text] (original indexes) with how close it is (HIT_*): the query as typed counts as ONE
+     * hit, and the single words inside it are not counted again. Sorted best first, then in reading order.
+     */
+    fun rankedHits(q: Query, text: String): List<Pair<IntRange, Int>> {
+        if (q.isEmpty || text.isEmpty()) return emptyList()
+        val found = ArrayList<Pair<IntRange, Int>>()
+        fun free(r: IntRange) = found.none { (o, _) -> r.first <= o.last && o.first <= r.last }
+        if (!q.literal && q.sequence.isNotEmpty()) {
+            val f = fold(text)
+            val seq = q.sequence
+            val tries = listOfNotNull(seq, q.alt[seq.last()]?.let { seq.dropLast(1) + it }).map { it.joinToString(" ") }
+            for (p in tries) wholeRegex(p)?.findAll(f.text)?.forEach { m ->
+                val r = f.original(m.range.first, m.range.last + 1)
+                if (free(r)) found += r to HIT_WHOLE
+            }
+            for (p in tries) {
+                var i = f.text.indexOf(p)
+                while (i >= 0) {
+                    val r = f.original(i, i + p.length)
+                    if (free(r)) found += r to HIT_TOGETHER
+                    i = f.text.indexOf(p, i + p.length)
+                }
+                if (seq.size > 1) {
+                    val c = p.replace(" ", "")
+                    var j = f.compact.text.indexOf(c)
+                    while (j >= 0) {
+                        val r = f.compact.original(j, j + c.length)
+                        if (free(r)) found += r to HIT_TOGETHER
+                        j = f.compact.text.indexOf(c, j + c.length)
+                    }
+                }
+            }
+        }
+        for (r in highlights(q, text)) if (free(r)) found += r to if (wholeWord(text, r)) HIT_WORD else HIT_PART
+        return found.sortedWith(compareByDescending<Pair<IntRange, Int>> { it.second }.thenBy { it.first.first })
+    }
+
+    private fun wholeWord(text: String, r: IntRange): Boolean {
+        fun letter(i: Int) = i in text.indices && Character.isLetterOrDigit(text[i])
+        return !letter(r.first - 1) && !letter(r.last + 1)
     }
 
     /** [p] found in [text] starting at the start of a word (or anywhere, when [anywhere]). */
@@ -455,13 +505,16 @@ object Search {
      * (relative to the piece), or null if nothing in [text] matches.
      */
     fun snippet(q: Query, text: String, before: Int = 40, length: Int = 180): Pair<String, List<IntRange>>? {
-        val hits = highlights(q, text)
-        if (hits.isEmpty()) return null
-        var from = (hits[0].first - before).coerceAtLeast(0)
+        val ranked = rankedHits(q, text)
+        if (ranked.isEmpty()) return null
+        // Around the closest match (the query as typed, if the text has it), not just the first word found.
+        val top = ranked[0].first
+        val hits = ranked.map { it.first }.sortedBy { it.first }
+        var from = (top.first - before).coerceAtLeast(0)
         // Start at a line or word start when close by.
-        val nl = text.lastIndexOf('\n', hits[0].first - 1)
+        val nl = text.lastIndexOf('\n', top.first - 1)
         if (nl >= from - 1 && nl >= 0) from = nl + 1
-        else if (from > 0) text.indexOf(' ', from).let { if (it in from until hits[0].first) from = it + 1 }
+        else if (from > 0) text.indexOf(' ', from).let { if (it in from until top.first) from = it + 1 }
         val to = (from + length).coerceAtMost(text.length)
         val prefix = if (from > 0) "… " else ""
         val piece = prefix + text.substring(from, to).trimEnd() + if (to < text.length) " …" else ""

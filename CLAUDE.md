@@ -242,7 +242,24 @@ Cause: tier 4 ("together as typed") also matched when the last word was only the
 - Build setup after a fresh clone: local.properties with sdk.dir (git-ignored) and copy
   C:\Claude Projects\Vault Notes\debug.keystore to ~/.android/debug.keystore (delete that copy again when done).
 
+## Session 10 (2026-12-14) — version 0.2.7 (code 9): list keeps its scroll, find bar opens from search
+User asked: going back from a note jumped the list to the top; search card previews showed the first single word
+("You" in "Lost You Forever", "My" in "Mydramalist") instead of the searched phrase; when a note matches in several
+places, open it with a PDF/Word-style n/m bar with arrows, closest match first.
+- **Scroll kept**: `ListPosition` (LazyStaggeredGridState + last query) lives in the view model (`listPosition`,
+  `vaultListPosition`), passed to `NotesGrid`. The "search changed → scroll to top" effect now fires only when the
+  query really changed (it used to fire again on return with the same query).
+- **Ranked hits** (`Search.rankedHits`, `HIT_WHOLE 4 > HIT_TOGETHER 3 > HIT_WORD 2 > HIT_PART 1`): the query as typed
+  is ONE hit (its words are not counted again), then whole words, then parts of words / typos; best first, then
+  reading order. `Search.snippet` centres on the top hit. Cards show "N matches" when > 1.
+- **Find from search**: `FindInNote.find` returns hits sorted by closeness (then title, block, position); `startAt`
+  only looks among the closest group. Opening a note from search now opens the find bar filled with the query
+  (no keyboard: `findQuietly`, `keepFindAt` flags), at `FindInNote.best`; the old 1.8 s flash was removed.
+- Tests: `RankedFindTest` (3); SearchTest snippet now expects the phrase as one range. 133 JVM tests pass.
+  NOT emulator-tested. APK signed c32f00fc…596d. Pushed + GitHub release v0.2.7; local clone deleted (user asked).
+
 ## Pick up here
+000000000. Ask how 0.2.7 feels: list stays in place after Back, search preview shows the phrase, find bar n/m from search.
 00000000. Ask how 0.2.6 feels on the phone: "ABC-482" first, title sort Note 1, 2 … 10. APK on GitHub release v0.2.6.
 0000000. Ask how 0.2.5 search feels on the phone (order of results, jump + flash). APK on GitHub release v0.2.5.
 000000. Give the user 0.2.4. Ask them to share a formatted note from iQOO Notes (and copy/paste one), then send the
