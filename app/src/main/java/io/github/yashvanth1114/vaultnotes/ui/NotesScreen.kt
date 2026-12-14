@@ -312,6 +312,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                     onLongClick = { n -> selection = selection + n.id },
                     thumb = { n -> vm.thumbnail(vault, n) },
                     query = query,
+                    position = if (vault) vm.vaultListPosition else vm.listPosition,
                 )
             }
         }
@@ -394,13 +395,15 @@ private fun NotesGrid(
     onLongClick: (Note) -> Unit,
     thumb: (suspend (Note) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
     query: String = "",
+    position: ListPosition = remember { ListPosition() },
 ) {
     // While searching the list is ranked (best match first), so it is not split into pinned / others.
     val searching = query.isNotBlank()
     val pinned = if (searching) emptyList() else list.filter { it.pinned }
     val others = if (searching) list else list.filter { !it.pinned }
     val q = remember(query) { io.github.yashvanth1114.vaultnotes.data.Search.parse(query) }
-    val gridState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState()
+    // Kept in the view model, so coming back from a note returns to the same place in the list.
+    val gridState = position.grid
     // A newly pinned note goes to the top: scroll there so it doesn't vanish above the screen.
     // Also back to the top when the search changes, so the best match is the first thing seen.
     val pinnedIds = pinned.map { it.id }.toSet()
@@ -409,7 +412,11 @@ private fun NotesGrid(
         if ((pinnedIds - lastPinned).isNotEmpty()) gridState.animateScrollToItem(0)
         lastPinned = pinnedIds
     }
-    androidx.compose.runtime.LaunchedEffect(query) { if (query.isNotBlank()) gridState.scrollToItem(0) }
+    androidx.compose.runtime.LaunchedEffect(query) {
+        // Only when the search text really changed, not when the list comes back with the same search.
+        if (position.query != null && position.query != query && query.isNotBlank()) gridState.scrollToItem(0)
+        position.query = query
+    }
     Box(Modifier.fillMaxSize()) {
     LazyVerticalStaggeredGrid(
         state = gridState,

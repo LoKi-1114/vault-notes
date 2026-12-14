@@ -67,6 +67,13 @@ sealed interface Screen {
     data object Settings : Screen
 }
 
+/** Where a notes list is scrolled to, kept while a note is open so Back returns to the same place. */
+class ListPosition {
+    val grid = androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState()
+    /** The search the list was last shown with (null = not shown yet). */
+    var query: String? = null
+}
+
 data class UiMessage(val text: String, val action: String? = null, val onAction: (() -> Unit)? = null)
 
 /** The note open in the editor. [note] is the live draft; it is saved shortly after each change. */
@@ -85,6 +92,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val settings = app.settings
     val prefs: StateFlow<Prefs> = settings.prefs
     private val keysDir = Crypto.keysDir(app)
+    val listPosition = ListPosition()
+    val vaultListPosition = ListPosition()
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()

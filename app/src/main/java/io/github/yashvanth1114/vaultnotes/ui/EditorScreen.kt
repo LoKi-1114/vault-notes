@@ -539,29 +539,27 @@ fun EditorScreen(vm: AppViewModel) {
     val hitBg = scheme.tertiaryContainer
     val hitCurrentBg = scheme.tertiary
     val hitCurrentFg = scheme.onTertiary
-    // ---- opened from the search results: jump to the match and flash it for a moment
-    var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
-    val flashAlpha = remember { Animatable(0f) }
-    val flashBg = scheme.tertiary
     fun marksFor(block: Int): FindMarks {
-        val f = flash
-        if (!finding && f != null && f.block == block) {
-            val bg = flashBg.copy(alpha = .45f * flashAlpha.value)
-            return FindMarks(listOf(f.range), f.range, bg, bg, Color.Unspecified)
-        }
         if (!finding || hits.isEmpty()) return FindMarks.NONE
         val mine = hits.filter { it.block == block }
         if (mine.isEmpty()) return FindMarks.NONE
         return FindMarks(mine.map { it.range }, currentHit?.takeIf { it.block == block }?.range, hitBg, hitCurrentBg, hitCurrentFg)
     }
+    // Opened from the search results: the find bar starts filled in at the closest match, without the keyboard.
+    var keepFindAt by remember { mutableStateOf(false) }
+    var findQuietly by remember { mutableStateOf(false) }
     fun closeFind() { finding = false; findText = "" }
     BackHandler(enabled = finding) { closeFind() }
     // A new search starts at the first hit at or after the cursor.
     LaunchedEffect(findText) {
+        if (keepFindAt) { keepFindAt = false; return@LaunchedEffect }
         val c = state.caret()
         findAt = if (c == null) 0 else FindInNote.startAt(hits, c.block, c.start)
     }
-    LaunchedEffect(finding) { if (finding) { withFrameNanos { }; runCatching { findFocus.requestFocus() } } }
+    LaunchedEffect(finding) {
+        if (findQuietly) { findQuietly = false; return@LaunchedEffect }
+        if (finding) { withFrameNanos { }; runCatching { findFocus.requestFocus() } }
+    }
     /** Scrolls [h] on screen (a third from the top). False when the block isn't laid out yet. */
     suspend fun showHit(h: FindInNote.Hit, animate: Boolean = true): Boolean {
         if (h.block == FindInNote.TITLE) { if (animate) scroll.animateScrollTo(0) else scroll.scrollTo(0); return true }
@@ -585,30 +583,25 @@ fun EditorScreen(vm: AppViewModel) {
         withFrameNanos { }
         showHit(h)
     }
-    // Opened from the search results: go to the best match once, flash it, then let it fade.
+    // Opened from the search results: open the find bar with the search, all hits marked (closest first, n/m with
+    // arrows), and go to the closest match.
     LaunchedEffect(session) {
         val q = session.jumpTo ?: return@LaunchedEffect
         session.jumpTo = null
-        val h = FindInNote.best(q, state.title.text, state.blocks.map { if (it.isImage) null else it.text }) ?: return@LaunchedEffect
-        var placed = false
+        val texts = state.blocks.map { if (it.isImage) null else it.text }
+        val all = FindInNote.find(q, state.title.text, texts)
+        if (all.isEmpty()) return@LaunchedEffect
+        val best = FindInNote.best(q, state.title.text, texts)
+        keepFindAt = true
+        findQuietly = true
+        findText = q
+        finding = true
+        findAt = all.indexOfFirst { best != null && it.block == best.block && it.range.first == best.range.first }.coerceAtLeast(0)
+        val h = all[findAt]
         for (i in 0 until 60) { // wait (up to ~1 s) for the note to be laid out
             withFrameNanos { }
-            if (showHit(h, animate = false)) { placed = true; break }
+            if (showHit(h, animate = false)) break
         }
-        if (!placed) return@LaunchedEffect
-        val textNow = if (h.block == FindInNote.TITLE) state.title.text else state.blocks.getOrNull(h.block)?.text
-        flashAlpha.snapTo(1f)
-        flash = h
-        launch {
-            // Typing in that place ends the flash at once (the marked range would no longer fit the text).
-            snapshotFlow { if (h.block == FindInNote.TITLE) state.title.text else state.blocks.getOrNull(h.block)?.text }
-                .first { it != textNow }
-            flash = null
-        }
-        delay(1800)
-        flashAlpha.animateTo(0f, tween(900))
-        flash = null
-        coroutineContext.cancelChildren()
     }
 
     val baseClipboard = LocalClipboard.current

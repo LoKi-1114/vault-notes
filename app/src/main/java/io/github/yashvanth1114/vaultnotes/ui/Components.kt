@@ -174,6 +174,11 @@ fun NoteCard(
             } else Column(bodyRoom) { NotePreview(note) }
         }
         Spacer(Modifier.height(8.dp))
+        // While searching: how many places in the note match (the note opens at the closest one, with arrows for the rest).
+        val matches = remember(note.id, note.updated, query) {
+            if (query == null || query.isEmpty || note.locked) 0
+            else Search.rankedHits(query, note.title).size + Search.rankedHits(query, note.plainText).size
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 friendlyDate(ctx, note.updated),
@@ -181,6 +186,14 @@ fun NoteCard(
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (matches > 1) {
+                Text(
+                    "$matches matches",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.primary,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             if (note.reminder != null && note.reminder > System.currentTimeMillis()) {
                 Icon(androidx.compose.material.icons.Icons.Outlined.Alarm, "Reminder", Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))

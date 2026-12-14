@@ -120,7 +120,7 @@ class SearchTest {
         assertNotNull(s)
         val (piece, ranges) = s!!
         assertTrue(piece.startsWith("… the secret"))
-        assertEquals(listOf("secret", "code"), ranges.map { piece.substring(it) })
+        assertEquals(listOf("secret (code"), ranges.map { piece.substring(it) }) // the phrase is one hit
     }
 
     @Test fun distance() {
