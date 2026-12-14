@@ -309,23 +309,33 @@ object Search {
      * Every hit of [q] in [text] (original indexes) with how close it is (HIT_*): the query as typed counts as ONE
      * hit, and the single words inside it are not counted again. Sorted best first, then in reading order.
      */
-    fun rankedHits(q: Query, text: String): List<Pair<IntRange, Int>> {
+    fun rankedHits(q: Query, text: String, folded: Folded? = null): List<Pair<IntRange, Int>> {
         if (q.isEmpty || text.isEmpty()) return emptyList()
         val found = ArrayList<Pair<IntRange, Int>>()
-        fun free(r: IntRange) = found.none { (o, _) -> r.first <= o.last && o.first <= r.last }
+        // Hits kept so far, by start (they never overlap): a long note can have thousands of hits, so check the
+        // one neighbour that could overlap instead of every hit.
+        val taken = java.util.TreeMap<Int, Int>()
+        fun free(r: IntRange): Boolean {
+            val near = taken.floorEntry(r.last) ?: return true
+            return near.value < r.first
+        }
+        fun add(r: IntRange, hit: Int) {
+            found += r to hit
+            if (!r.isEmpty()) taken[r.first] = r.last
+        }
+        val f by lazy { folded ?: fold(text) }
         if (!q.literal && q.sequence.isNotEmpty()) {
-            val f = fold(text)
             val seq = q.sequence
             val tries = listOfNotNull(seq, q.alt[seq.last()]?.let { seq.dropLast(1) + it }).map { it.joinToString(" ") }
             for (p in tries) wholeRegex(p)?.findAll(f.text)?.forEach { m ->
                 val r = f.original(m.range.first, m.range.last + 1)
-                if (free(r)) found += r to HIT_WHOLE
+                if (free(r)) add(r, HIT_WHOLE)
             }
             for (p in tries) {
                 var i = f.text.indexOf(p)
                 while (i >= 0) {
                     val r = f.original(i, i + p.length)
-                    if (free(r)) found += r to HIT_TOGETHER
+                    if (free(r)) add(r, HIT_TOGETHER)
                     i = f.text.indexOf(p, i + p.length)
                 }
                 if (seq.size > 1) {
@@ -333,13 +343,13 @@ object Search {
                     var j = f.compact.text.indexOf(c)
                     while (j >= 0) {
                         val r = f.compact.original(j, j + c.length)
-                        if (free(r)) found += r to HIT_TOGETHER
+                        if (free(r)) add(r, HIT_TOGETHER)
                         j = f.compact.text.indexOf(c, j + c.length)
                     }
                 }
             }
         }
-        for (r in highlights(q, text)) if (free(r)) found += r to if (wholeWord(text, r)) HIT_WORD else HIT_PART
+        for (r in highlights(q, text, if (q.literal) null else f)) if (free(r)) add(r, if (wholeWord(text, r)) HIT_WORD else HIT_PART)
         return found.sortedWith(compareByDescending<Pair<IntRange, Int>> { it.second }.thenBy { it.first.first })
     }
 
@@ -454,7 +464,7 @@ object Search {
     // ------------------------------------------------------------------ highlighting
 
     /** Ranges of [text] (original indexes) to highlight for [q]; sorted, not overlapping. */
-    fun highlights(q: Query, text: String): List<IntRange> {
+    fun highlights(q: Query, text: String, folded: Folded? = null): List<IntRange> {
         if (q.isEmpty || text.isEmpty()) return emptyList()
         val found = ArrayList<IntRange>()
         if (q.literal) {
@@ -465,7 +475,7 @@ object Search {
             }
             return merge(found)
         }
-        val f = fold(text)
+        val f = folded ?: fold(text)
         fun addAll(src: Folded, needle: String): Boolean {
             if (needle.isEmpty()) return false
             var any = false
@@ -504,8 +514,10 @@ object Search {
      * A short piece of [text] around the first highlight, for a list card: returns the piece and its highlights
      * (relative to the piece), or null if nothing in [text] matches.
      */
-    fun snippet(q: Query, text: String, before: Int = 40, length: Int = 180): Pair<String, List<IntRange>>? {
-        val ranked = rankedHits(q, text)
+    fun snippet(q: Query, text: String, before: Int = 40, length: Int = 180): Pair<String, List<IntRange>>? =
+        snippetOf(rankedHits(q, text), text, before, length)
+
+    private fun snippetOf(ranked: List<Pair<IntRange, Int>>, text: String, before: Int = 40, length: Int = 180): Pair<String, List<IntRange>>? {
         if (ranked.isEmpty()) return null
         // Around the closest match (the query as typed, if the text has it), not just the first word found.
         val top = ranked[0].first
@@ -524,6 +536,22 @@ object Search {
             if (a > b) null else (a + shift)..(b + shift)
         }
         return piece to rel
+    }
+
+    /** What a list card shows for a search: title highlights, a piece of the body around the best hit, hit count. */
+    class CardMatch(val title: List<IntRange>, val snippet: Pair<String, List<IntRange>>?, val count: Int)
+
+    /**
+     * [CardMatch] for one note, worked out away from the screen's thread. Uses the folded text kept in [h], so a long
+     * note is not folded again for every card on every letter typed.
+     */
+    fun cardMatch(q: Query, h: Haystack, locked: Boolean): CardMatch {
+        val title = h.title.trim()
+        val titleMarks = highlights(q, title)
+        if (locked) return CardMatch(titleMarks, null, 0)
+        val body = rankedHits(q, h.body, if (q.literal) null else h.foldedBody)
+        val titleHits = rankedHits(q, h.title, if (q.literal) null else h.foldedTitle).size
+        return CardMatch(titleMarks, snippetOf(body, h.body), titleHits + body.size)
     }
 }
 

@@ -67,7 +67,10 @@ fun List<Note>.sortedFor(order: SortOrder): List<Note> {
     val byOrder = when (order) {
         SortOrder.EDITED -> sortedByDescending { it.updated }
         SortOrder.CREATED -> sortedByDescending { it.created }
-        SortOrder.TITLE -> NaturalOrder().let { order -> sortedWith(compareBy(order) { it.title.ifBlank { it.plainText }.trim() }) }
+        // Each note's key is built once, not again for every comparison (plainText joins the whole note).
+        SortOrder.TITLE -> NaturalOrder().let { order ->
+            map { it to it.title.ifBlank { it.plainText }.trim() }.sortedWith(compareBy(order) { it.second }).map { it.first }
+        }
     }
     return byOrder.sortedByDescending { it.pinned } // stable: pinned first, order kept inside groups
 }

@@ -20,6 +20,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.yashvanth1114.vaultnotes.NotesApp
+import io.github.yashvanth1114.vaultnotes.data.Search
 import io.github.yashvanth1114.vaultnotes.data.SearchCache
 import io.github.yashvanth1114.vaultnotes.data.searchFor
 import io.github.yashvanth1114.vaultnotes.data.Block
@@ -107,6 +108,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var notes by mutableStateOf<List<Note>>(emptyList())
         private set
+    /** For each listed note while searching: what its card highlights (worked out in the background). */
+    var noteMatches by mutableStateOf<Map<Long, Search.CardMatch>>(emptyMap())
+        private set
     var folders by mutableStateOf<List<String>>(emptyList())
         private set
     var trash by mutableStateOf<List<Note>>(emptyList())
@@ -125,10 +129,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var vaultAll by mutableStateOf<List<Note>>(emptyList())
     private var vaultFolderList by mutableStateOf<List<String>>(emptyList())
 
-    /** Private notes on screen, in [sort] order (passed in so the screen redraws when it changes). */
-    fun vaultNotes(sort: SortOrder = prefs.value.vaultSort): List<Note> =
-        vaultAll.filter { it.deleted == null && (vaultFolder == null || it.folder == vaultFolder) }
-            .sortedFor(sort).searchFor(vaultQuery, vaultSearchCache)
+    /** Every private note (read on screen so it redraws when they change). */
+    val vaultSnapshot: List<Note> get() = vaultAll
+
+    /**
+     * Private notes to show for [sort], [folder] and [query], with what each card highlights. Heavy for long notes:
+     * call it away from the screen's thread.
+     */
+    fun vaultView(all: List<Note>, sort: SortOrder, folder: String?, query: String): ListView {
+        val shown = all.filter { it.deleted == null && (folder == null || it.folder == folder) }
+            .sortedFor(sort).searchFor(query, vaultSearchCache)
+        val view = ListView(shown, cardMatches(shown, query, vaultSearchCache))
+        // Private notes were locked while this ran: don't leave their text in the search cache.
+        if (!vaultOpen) vaultSearchCache.clear()
+        return view
+    }
+
+    class ListView(val notes: List<Note>, val matches: Map<Long, Search.CardMatch>)
+
+    private fun cardMatches(list: List<Note>, query: String, cache: SearchCache): Map<Long, Search.CardMatch> {
+        val q = Search.parse(query)
+        if (q.isEmpty) return emptyMap()
+        return list.associate { it.id to Search.cardMatch(q, cache.get(it), it.locked) }
+    }
     private val vaultSearchCache = SearchCache()
     private val publicSearchCache = SearchCache()
     val vaultTrash: List<Note>
@@ -389,18 +412,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ================================================================ lists
 
-    fun refresh() {
+    /** Reloads the normal-notes list. [widget]: notes may have changed, so redraw the home-screen widget too. */
+    fun refresh(widget: Boolean = true) {
         refreshJob?.cancel()
         val q = query
         val f = folder
         val sort = prefs.value.sort
         refreshJob = viewModelScope.launch {
-            val (n, fs) = withContext(Dispatchers.IO) { publicStore.list(false, "", f).sortedFor(sort).searchFor(q, publicSearchCache) to publicStore.folders() }
+            val (n, fs, m) = withContext(Dispatchers.IO) {
+                val shown = publicStore.list(false, "", f).sortedFor(sort).searchFor(q, publicSearchCache)
+                Triple(shown, publicStore.folders(), cardMatches(shown, q, publicSearchCache))
+            }
             notes = n
+            noteMatches = m
             folders = fs
             loaded = true
             if (stack.any { it is Screen.Trash && !it.vault }) refreshTrash()
-            withContext(Dispatchers.IO) { runCatching { NotesWidget.refresh(app) } }
+            if (widget) withContext(Dispatchers.IO) { runCatching { NotesWidget.refresh(app) } }
         }
     }
 
@@ -415,7 +443,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             delay(150)
-            refresh()
+            refresh(widget = false)
         }
     }
 
@@ -426,7 +454,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectFolder(vault: Boolean, f: String?) {
         if (vault) vaultFolder = f else {
             folder = f
-            refresh()
+            refresh(widget = false)
         }
     }
 
