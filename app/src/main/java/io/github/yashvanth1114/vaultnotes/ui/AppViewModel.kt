@@ -111,6 +111,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** For each listed note while searching: what its card highlights (worked out in the background). */
     var noteMatches by mutableStateOf<Map<Long, Search.CardMatch>>(emptyMap())
         private set
+    /** The search [notes] were worked out for. */
+    var notesQuery by mutableStateOf("")
+        private set
     var folders by mutableStateOf<List<String>>(emptyList())
         private set
     var trash by mutableStateOf<List<Note>>(emptyList())
@@ -124,28 +127,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var vaultQuery by mutableStateOf("")
         private set
-    var vaultFolder by mutableStateOf<String?>(null)
-        private set
-    private var vaultAll by mutableStateOf<List<Note>>(emptyList())
+    private var vaultFolderState by mutableStateOf<String?>(null)
+    var vaultFolder: String?
+        get() = vaultFolderState
+        private set(v) { vaultFolderState = v; if (vaultOpen) refreshVault() }
+    private var vaultAllState by mutableStateOf<List<Note>>(emptyList())
+    /** Every private note (decrypted, in memory only while unlocked). Setting it re-works the list in the background. */
+    private var vaultAll: List<Note>
+        get() = vaultAllState
+        set(v) { vaultAllState = v; if (vaultOpen) refreshVault() }
     private var vaultFolderList by mutableStateOf<List<String>>(emptyList())
 
-    /** Every private note (read on screen so it redraws when they change). */
-    val vaultSnapshot: List<Note> get() = vaultAll
+    /** Private notes on screen (sort, folder, search) and what their cards highlight: worked out by [refreshVault]. */
+    var vaultList by mutableStateOf(ListView(emptyList(), emptyMap(), ""))
+        private set
+    private var vaultJob: Job? = null
 
     /**
-     * Private notes to show for [sort], [folder] and [query], with what each card highlights. Heavy for long notes:
-     * call it away from the screen's thread.
+     * Works out [vaultList] in the background, like [refresh] does for normal notes (sorting and searching long notes
+     * on the screen's thread made typing in the search bar lag). [wait]: a letter was typed, wait 150 ms for the next.
      */
-    fun vaultView(all: List<Note>, sort: SortOrder, folder: String?, query: String): ListView {
+    private fun refreshVault(wait: Boolean = false) {
+        vaultJob?.cancel()
+        val all = vaultAll
+        val sort = prefs.value.vaultSort
+        val f = vaultFolder
+        val q = vaultQuery
+        vaultJob = viewModelScope.launch {
+            if (wait) delay(150)
+            val view = withContext(Dispatchers.Default) { vaultView(all, sort, f, q) }
+            if (vaultOpen) vaultList = view
+        }
+    }
+
+    /** Private notes to show for [sort], [folder] and [query], with what each card highlights. Not on the screen's thread. */
+    private fun vaultView(all: List<Note>, sort: SortOrder, folder: String?, query: String): ListView {
         val shown = all.filter { it.deleted == null && (folder == null || it.folder == folder) }
             .sortedFor(sort).searchFor(query, vaultSearchCache)
-        val view = ListView(shown, cardMatches(shown, query, vaultSearchCache))
+        val view = ListView(shown, cardMatches(shown, query, vaultSearchCache), query)
         // Private notes were locked while this ran: don't leave their text in the search cache.
         if (!vaultOpen) vaultSearchCache.clear()
         return view
     }
 
-    class ListView(val notes: List<Note>, val matches: Map<Long, Search.CardMatch>)
+    class ListView(val notes: List<Note>, val matches: Map<Long, Search.CardMatch>, val query: String)
 
     private fun cardMatches(list: List<Note>, query: String, cache: SearchCache): Map<Long, Search.CardMatch> {
         val q = Search.parse(query)
@@ -425,6 +450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             notes = n
             noteMatches = m
+            notesQuery = q
             folders = fs
             loaded = true
             if (stack.any { it is Screen.Trash && !it.vault }) refreshTrash()
@@ -449,6 +475,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchPrivate(q: String) {
         vaultQuery = q
+        refreshVault(wait = true)
     }
 
     fun selectFolder(vault: Boolean, f: String?) {
@@ -460,8 +487,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePrefs(change: (Prefs) -> Prefs) {
         val sortBefore = prefs.value.sort
+        val vaultSortBefore = prefs.value.vaultSort
         settings.update(change)
         if (prefs.value.sort != sortBefore) refresh()
+        if (prefs.value.vaultSort != vaultSortBefore && vaultOpen) refreshVault()
     }
 
     private fun io(block: suspend () -> Unit) = viewModelScope.launch {
@@ -761,10 +790,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             (all - old.toSet()) to vaultStore.folders(key)
         }
-        vaultAll = all
-        vaultFolderList = fl
         vaultQuery = ""
         vaultFolder = null
+        // First view worked out here (no search, so quick), so the screen never flashes "No notes".
+        vaultList = withContext(Dispatchers.Default) { vaultView(all, prefs.value.vaultSort, null, "") }
+        vaultAll = all
+        vaultFolderList = fl
         vaultOpen = true
         stack.removeAll { it != Screen.Home }
         push(Screen.Vault)
@@ -782,6 +813,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         vaultKey = null
         vaultOpen = false
+        vaultJob?.cancel()
+        vaultList = ListView(emptyList(), emptyMap(), "")
         vaultAll = emptyList()
         vaultSearchCache.clear()
         vaultFolderList = emptyList()
