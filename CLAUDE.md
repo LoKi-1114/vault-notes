@@ -302,12 +302,12 @@ changed on top of it:
   private 0.2.9: field 16 (26) ms, results 185 (538) ms; delete/burst field worst 35 ms.
   Results ≈ 150 ms wait + work. Notes found per letter identical before/after (25,19,19,22,…,18).
 - Update test: 0.2.7 (code 9) with 25 private notes → `adb install -r` 0.2.9: all 25 private notes there, same PIN.
-  136 JVM tests pass. APK `Downloads/VaultNotes-0.2.9.apk`, cert c32f00fc…596d. Not pushed (not asked).
+  136 JVM tests pass. APK `Downloads/VaultNotes-0.2.9.apk`, cert c32f00fc…596d. Pushed + GitHub release v0.2.9 with the APK (checksum verified).
   Emulator cleaned (Gboard back, PIN cleared, app uninstalled, test files deleted, killed).
 
 ## Pick up here
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.
-    Push + GitHub release only when asked.
+    APK also on GitHub release v0.2.9.
 0000000000. (done in Session 12: 0.2.8 work shipped as 0.2.9)
 000000000. Ask how 0.2.7 feels: list stays in place after Back, search preview shows the phrase, find bar n/m from search.
 00000000. Ask how 0.2.6 feels on the phone: "ABC-482" first, title sort Note 1, 2 … 10. APK on GitHub release v0.2.6.
