@@ -12,8 +12,8 @@ android {
         // 30+: Keystore keys that open with fingerprint OR screen-lock PIN (setUserAuthenticationParameters).
         minSdk = 30
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.2.8"
+        versionCode = 11
+        versionName = "0.2.9"
     }
 
     buildTypes {

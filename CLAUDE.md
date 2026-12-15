@@ -278,8 +278,37 @@ out to be the phone (fine with the app closed).
   must be built on the PC with the debug keystore from C:\Claude Projects\Vault Notes (see Session 9), else it won't
   install as an update.
 
+## Session 12 (2026-12-15) — version 0.2.9 (code 11): 0.2.8 finished, built on the PC, measured on the emulator
+User asked again for instant search typing (same list as Session 11) + real timings. Session 11's work was checked and kept;
+changed on top of it:
+- **Private search is a view-model job** like `refresh()` (was a `produceState` in NotesScreen): `refreshVault(wait)`
+  works out `vaultList` (`ListView(notes, matches, query)`) on Dispatchers.Default; `searchPrivate` waits 150 ms. Any
+  change of `vaultAll` / `vaultFolder` (custom setters), `vaultSort` (updatePrefs) re-runs it. `enterVault` works out the
+  first view before the screen shows (no "No notes" flash); `lockVault` cancels the job and empties `vaultList`.
+- **`ui/SearchTrace.kt`**: timing log, OFF unless `adb shell setprop log.tag.VNSearchTime DEBUG` + app restart; logs only
+  times/lengths. Key time = KeyEvent eventTime (MainActivity.dispatchKeyEvent), field/results = frame commit
+  (`registerFrameCommitCallback`); `vm.notesQuery` / `vaultList.query` = the search a list was worked out for.
+  GOTCHA: with Gboard active, `adb input text` letters arrive as IME commits (no key time → "key→change 0.0"): switch to
+  the voice IME (`ime set com.google.android.tts/...VoiceInputMethodService`, `ime disable` Gboard); the system turns
+  Gboard back on after a PIN prompt / install, so set it before every run.
+- Test notes: 25 .txt (one 500,000 chars) pushed to /sdcard/Download, media-scanned, shared in one by one with
+  `am start -a SEND -t text/plain --grant-read-uri-permission -d content://media/external/file/ID --eu
+  android.intent.extra.STREAM <same>` (EXTRA_TEXT can't carry 500k chars). Emulator Phone_API_36_Test, PIN 1234.
+- MEASURED (emulator, 25 notes incl. 500k chars, "driver tomorrow" typed 0.7 s/letter, then deletes + "market" burst),
+  key → letter shown in the field / key → results shown, median (worst):
+  normal 0.2.7: field 188 (605) ms, results 547 (1300) ms; delete/burst field worst 3503 ms.
+  normal 0.2.9: field 16 (23) ms, results 196 (458) ms; delete/burst field worst 27 ms.
+  private 0.2.7: field 248 (964) ms, results 276 (964) ms; delete/burst worst 2145 ms.
+  private 0.2.9: field 16 (26) ms, results 185 (538) ms; delete/burst field worst 35 ms.
+  Results ≈ 150 ms wait + work. Notes found per letter identical before/after (25,19,19,22,…,18).
+- Update test: 0.2.7 (code 9) with 25 private notes → `adb install -r` 0.2.9: all 25 private notes there, same PIN.
+  136 JVM tests pass. APK `Downloads/VaultNotes-0.2.9.apk`, cert c32f00fc…596d. Not pushed (not asked).
+  Emulator cleaned (Gboard back, PIN cleared, app uninstalled, test files deleted, killed).
+
 ## Pick up here
-0000000000. Build 0.2.8 on the PC (key!), give the user the APK, ask whether search typing is instant now.
+00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.
+    Push + GitHub release only when asked.
+0000000000. (done in Session 12: 0.2.8 work shipped as 0.2.9)
 000000000. Ask how 0.2.7 feels: list stays in place after Back, search preview shows the phrase, find bar n/m from search.
 00000000. Ask how 0.2.6 feels on the phone: "ABC-482" first, title sort Note 1, 2 … 10. APK on GitHub release v0.2.6.
 0000000. Ask how 0.2.5 search feels on the phone (order of results, jump + flash). APK on GitHub release v0.2.5.

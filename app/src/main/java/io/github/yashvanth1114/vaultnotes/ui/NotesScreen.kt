@@ -67,10 +67,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,20 +86,10 @@ import io.github.yashvanth1114.vaultnotes.share.ShareFormat
 fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     val prefs by vm.prefs.collectAsState()
     val query = if (vault) vm.vaultQuery else vm.query
-    // Private notes are sorted and searched in the background (long notes made typing in the search bar lag).
-    // The first frame is worked out at once without a search (cheap), so the list doesn't flash "No notes".
-    val vaultAll = if (vault) vm.vaultSnapshot else emptyList()
-    val vaultFolder = vm.vaultFolder
-    val vaultView by produceState(
-        remember(vault) { if (vault) vm.vaultView(vaultAll, prefs.vaultSort, vaultFolder, "") else AppViewModel.ListView(emptyList(), emptyMap()) },
-        vault, vaultAll, prefs.vaultSort, vaultFolder, query,
-    ) {
-        if (!vault) return@produceState
-        if (query.isNotBlank()) delay(150) // wait for the next letter
-        value = withContext(Dispatchers.Default) { vm.vaultView(vaultAll, prefs.vaultSort, vaultFolder, query) }
-    }
-    val list: List<Note> = if (vault) vaultView.notes else vm.notes
-    val matches = if (vault) vaultView.matches else vm.noteMatches
+    // Both lists (and what each card highlights) are worked out in the background by the view model.
+    val list: List<Note> = if (vault) vm.vaultList.notes else vm.notes
+    val matches = if (vault) vm.vaultList.matches else vm.noteMatches
+    SearchTrace.Results(if (vault) vm.vaultList.query else vm.notesQuery, list.size)
     var selection by remember(vault) { mutableStateOf(emptySet<Long>()) }
     val selecting = selection.isNotEmpty()
     // Drop selected ids that are gone (deleted, moved).
@@ -373,6 +359,7 @@ private fun FolderEditDialog(name: String, vault: Boolean, vm: AppViewModel, onD
 @Composable
 fun SearchField(value: String, hint: String, onChange: (String) -> Unit) {
     val focus = LocalFocusManager.current
+    SearchTrace.Field(value)
     Row(
         Modifier
             .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -387,7 +374,7 @@ fun SearchField(value: String, hint: String, onChange: (String) -> Unit) {
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             BasicTextField(
-                value, { onChange(it.replace("\n", "")) },
+                value, { val v = it.replace("\n", ""); SearchTrace.typed(v); onChange(v) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
