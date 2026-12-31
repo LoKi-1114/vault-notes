@@ -316,9 +316,10 @@ changed on top of it:
   In the editor's + menu (was the picture button). `Block.isMedia` = picture or wheel (no text).
 - **Search scroll**: `ListPosition.searchGrid` for results, `grid` for the whole list; Back clears the search first.
 - **Signing**: `local.properties` needs `vaultnotes.keystore=D\:\\Claude Projects\\Vault Notes\\debug.keystore`; the key in
-  `~/.android` now belongs to other apps, leave it alone. Clone lives in `D:\Claude Projects\Vault Notes\vault-notes`.
+  `~/.android` now belongs to other apps, leave it alone. The local clone was deleted after 0.3.3 (user's request): clone into
+  `D:\Claude Projects\Vault Notes\vault-notes`, set the noreply e-mail, and write `local.properties` again (`sdk.dir` + the line above).
 - 154 JVM tests pass; emulator-tested (auto + manual links, duplicates, deleted target, locked target with PIN, wheel, search
-  scroll, update install). NOT tested: links inside private notes on a device. Not pushed: the user is trying it first.
+  scroll, update install). NOT tested: links inside private notes on a device.
 - **0.3.1**: link menu names the list by its heading; without a cursor in a list "Choose lists to link…" (`listChoices()`).
 - **0.3.2, long notes and search faster**: `data/TextParts.kt`: texts over 12,000 characters are EDITED as several fields of
   ~8,000 (cut at line breaks), because a field redraws all its text per letter. `state.model()` = parts (indexes of
@@ -333,6 +334,8 @@ changed on top of it:
   text within milliseconds, so styles and links can't be pasted there; read back right after copying they were all there.
 
 ## Pick up here
+000000000000. 0.3.3 is on GitHub release v0.3.3; the user updates the phone from there. Ask how it goes on the phone: linked
+    names, random picker, typing in long notes, "Copy all text" (do links survive a paste there?), links in private notes.
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.
     APK also on GitHub release v0.2.9.
 0000000000. (done in Session 12: 0.2.8 work shipped as 0.2.9)
