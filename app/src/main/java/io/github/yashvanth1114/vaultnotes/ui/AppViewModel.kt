@@ -27,6 +27,7 @@ import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.ImageStore
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteCodec
+import io.github.yashvanth1114.vaultnotes.data.ListFilter
 import io.github.yashvanth1114.vaultnotes.data.NoteLinks
 import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.Prefs
@@ -93,6 +94,8 @@ class EditorSession(val vault: Boolean, initial: Note, var lockKey: SecretKey?) 
     var linkedFrom: Pair<NoteRef, String>? = null
     /** Where to scroll to: coming back from a linked note, or (set when leaving) for coming back later. */
     var scroll: Int? = null
+    /** The filter by lists that is on, kept for coming back from a linked note. */
+    var filter: ListFilter.Choice? = null
 }
 
 /** A note to link to, with what its row shows for the search. */
@@ -1204,6 +1207,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The notes search, for choosing the note to link to. */
+    /** The titled lists of the other notes in this space (locked notes stay closed), for the filter by lists. */
+    suspend fun listsOfOtherNotes(): List<ListFilter.Category> {
+        val all = linkable(editor ?: return emptyList())
+        return withContext(Dispatchers.Default) { all.flatMap { ensureActive(); ListFilter.categories(it.title, it.blocks) } }
+    }
+
     suspend fun linkCandidates(query: String): List<LinkCandidate> {
         val s = editor ?: return emptyList()
         val all = linkable(s)
@@ -1291,7 +1300,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     } catch (e: Exception) { null }
-                    if (note != null && editor === s) editor = EditorSession(prev.vault, note, prev.lockKey).also { it.scroll = prev.scroll }
+                    if (note != null && editor === s) editor = EditorSession(prev.vault, note, prev.lockKey).also { it.scroll = prev.scroll; it.filter = prev.filter }
                 }
             } finally {
                 linking = false

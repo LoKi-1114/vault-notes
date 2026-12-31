@@ -54,12 +54,12 @@ object NameLists {
         }
     }
 
-    /** Lines from the end of block [from] up. */
-    private fun up(blocks: List<Block>, from: Int): Sequence<Line> = sequence {
+    /** Lines from the end of block [from] (or from the line that ends at [end] in it) up. */
+    private fun up(blocks: List<Block>, from: Int, end: Int? = null): Sequence<Line> = sequence {
         for (i in from downTo 0) when (val b = blocks[i]) {
             is Block.Check -> yield(checkLine(i, b))
             is Block.Text -> {
-                var e = b.text.length
+                var e = end?.takeIf { i == from } ?: b.text.length
                 while (true) {
                     val s = if (e == 0) 0 else b.text.lastIndexOf('\n', e - 1) + 1
                     yield(lineOf(i, b.text, s, e))
@@ -106,7 +106,8 @@ object NameLists {
             val list = firstList(lines.subList(i, lines.size).asSequence(), upwards = false)
             out += list
             val end = list.last()
-            i = lines.indexOfFirst { it.entry == end } + 1
+            while (lines[i].entry != end) i++
+            i++
         }
         return out
     }
@@ -140,7 +141,8 @@ object NameLists {
     fun heading(blocks: List<Block>, list: List<Entry>): String? {
         val first = list.firstOrNull() ?: return null
         val found = ArrayList<String>()
-        for (l in up(blocks, first.block).dropWhile { it.block == first.block && it.start > first.start }.drop(1)) {
+        val lineEnd = blocks[first.block].text.let { t -> t.indexOf('\n', first.start).let { if (it < 0) t.length else it } }
+        for (l in up(blocks, first.block, lineEnd).drop(1)) {
             if (l.kind == Kind.ITEM) break
             if (l.kind == Kind.BLANK) continue
             val t = blocks[l.block].text.substring(l.start, l.end).trim()

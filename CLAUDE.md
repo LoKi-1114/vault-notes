@@ -333,6 +333,16 @@ changed on top of it:
   marked sensitive for private / locked notes. The EMULATOR shares its clipboard with the PC and turns every clip into plain
   text within milliseconds, so styles and links can't be pasted there; read back right after copying they were all there.
 
+## Session 14 (2026-12-31) — version 0.4.0 (code 16): filter by lists, picker for large lists
+- **Filter by lists** (More menu, or the icon in the empty find bar): `data/ListFilter.kt` + `ui/FilterSheet.kt`. List titles are
+  categories (`NameLists.heading`; a note that is one untitled list uses the note's title). Lists of other notes in the same
+  space are offered when they share a name with this note; same title = merged. A short name counts as the longer one only
+  if exactly one longer name has it ("Bumrah"). All / any switch. Hits go through the find bar's marks and arrows
+  (`filterOn`); `EditorSession.filter` keeps it while a linked note is open.
+- **Random picker**: with a filter on it asks list or filter results (`PickFromDialog`, `wheelFilter`). Over 20 names, or one
+  over 30 characters: a reel (`Reel`, `WheelMath.strip`) instead of the wheel.
+- 173 JVM tests pass; emulator-tested. NOT tested on a device: the filter in private notes.
+
 ## Pick up here
 000000000000. 0.3.3 is on GitHub release v0.3.3; the user updates the phone from there. Ask how it goes on the phone: linked
     names, random picker, typing in long notes, "Copy all text" (do links survive a paste there?), links in private notes.

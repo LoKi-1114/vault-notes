@@ -128,6 +128,21 @@ class LinksAndWheelTest {
         }
     }
 
+    @Test fun reelEndsWithTheWinner() {
+        val r = kotlin.random.Random(2)
+        for (n in listOf(2, 3, 21, 5000)) repeat(200) {
+            val shown = List(5) { i -> i % n }
+            val w = r.nextInt(n)
+            val s = WheelMath.strip(shown, w, n, 45, 2) { r.nextInt(it) }
+            assertEquals(shown, s.take(5)) // no jump at the start
+            assertEquals(w, s[s.size - 3]) // the middle one of the last five rows
+            assertEquals(5 + 45 + 3, s.size)
+            assertTrue(s.all { it in 0 until n })
+            if (n > 2) assertTrue(s.zipWithNext().all { (a, b) -> a != b })
+        }
+        assertTrue(WheelMath.fitsWheel(cricket)); assertTrue(!WheelMath.fitsWheel(cricket + "x")); assertTrue(!WheelMath.fitsWheel(listOf("a", "b".repeat(31))))
+    }
+
     // ---- links
 
     @Test fun autoLinkTakesTheOnlyNoteAndAsksForDuplicates() {

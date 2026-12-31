@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListBulleted
@@ -160,6 +161,7 @@ import io.github.yashvanth1114.vaultnotes.data.keptSelection
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.BlockOps
 import io.github.yashvanth1114.vaultnotes.data.ListOps
+import io.github.yashvanth1114.vaultnotes.data.ListFilter
 import io.github.yashvanth1114.vaultnotes.data.NameLists
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteLinks
@@ -540,7 +542,21 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     var notFound by remember { mutableStateOf<List<String>>(emptyList()) }
     var missing by remember { mutableStateOf<NameLists.Entry?>(null) }
     var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
+    // Filter by lists: on = the names that fit are marked, with the same bar and arrows as "Find in note".
+    var filterOn by remember { mutableStateOf(session.filter != null) }
+    var filterSheet by remember { mutableStateOf(false) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var filterChoice by remember { mutableStateOf(session.filter ?: ListFilter.Choice()) }
+    var otherLists by remember { mutableStateOf<List<ListFilter.Category>>(emptyList()) }
+    /** Just back from a linked note: stay where it was left, until the owner moves on. */
+    var filterStill by remember { mutableStateOf(filterOn) }
+    val filter by remember(state) {
+        derivedStateOf { if (filterOn || filterSheet) ListFilter.of(state.title.text, state.model(), otherLists) else null }
+    }
+    LaunchedEffect(filterOn || filterSheet) { if (filterOn || filterSheet) otherLists = vm.listsOfOtherNotes() }
+    LaunchedEffect(filterOn, filterChoice) { session.filter = filterChoice.takeIf { filterOn } }
     var wheelAt by remember { mutableStateOf<Long?>(null) } // key of the random picker that is open
+    var wheelFilter by remember { mutableStateOf<Boolean?>(false) } // it picks from the filter's names; null = ask
 
     fun setLink(e: NameLists.Entry, ref: NoteRef?) {
         val b = state.blocks.getOrNull(e.block) ?: return
@@ -628,6 +644,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         state.focused = -1
         push(true)
         wheelAt = state.blocks.firstOrNull { it.source === added }?.key
+        wheelFilter = if (filterOn) null else false
     }
 
     // New notes open with the keyboard in the title (Enter there moves on to the body).
@@ -696,7 +713,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     val findFocus = remember { FocusRequester() }
     val hits by remember(state) {
         derivedStateOf {
-            if (!finding || findText.isBlank()) emptyList()
+            if (filterOn) filter?.hits(filterChoice).orEmpty()
+            else if (!finding || findText.isBlank()) emptyList()
             else FindInNote.find(findText, state.title.text, state.blocks.map { if (it.isImage) null else it.text })
         }
     }
@@ -705,8 +723,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     val hitCurrentBg = scheme.tertiary
     val hitCurrentFg = scheme.onTertiary
     fun marksFor(block: Int): FindMarks {
-        flash?.let { if (!finding) return if (it.block == block) FindMarks(listOf(it.range), it.range, hitBg, hitCurrentBg, hitCurrentFg) else FindMarks.NONE }
-        if (!finding || hits.isEmpty()) return FindMarks.NONE
+        flash?.let { if (!finding && !filterOn) return if (it.block == block) FindMarks(listOf(it.range), it.range, hitBg, hitCurrentBg, hitCurrentFg) else FindMarks.NONE }
+        if ((!finding && !filterOn) || hits.isEmpty()) return FindMarks.NONE
         val mine = hits.filter { it.block == block }
         if (mine.isEmpty()) return FindMarks.NONE
         return FindMarks(mine.map { it.range }, currentHit?.takeIf { it.block == block }?.range, hitBg, hitCurrentBg, hitCurrentFg)
@@ -716,6 +734,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     var findQuietly by remember { mutableStateOf(false) }
     fun closeFind() { finding = false; findText = "" }
     BackHandler(enabled = finding) { closeFind() }
+    BackHandler(enabled = filterOn) { filterOn = false }
+    fun stepTo(i: Int) { filterStill = false; findAt = i }
     // A new search starts at the first hit at or after the cursor.
     LaunchedEffect(findText) {
         if (keepFindAt) { keepFindAt = false; return@LaunchedEffect }
@@ -746,6 +766,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     // Bring the current hit on screen.
     LaunchedEffect(currentHit, viewport) {
         val h = currentHit ?: return@LaunchedEffect
+        if (filterOn && filterStill) return@LaunchedEffect
         withFrameNanos { }
         showHit(h)
     }
@@ -807,7 +828,31 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     Scaffold(
         containerColor = bg,
         topBar = {
-            if (finding) TopAppBar(
+            if (filterOn) TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = bg),
+                navigationIcon = { IconButton(onClick = { filterOn = false }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close filter") } },
+                title = {
+                    val f = filter
+                    val n = f?.matches(filterChoice)?.size ?: 0
+                    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Change filter") { filterSheet = true }) {
+                        Text(f?.label(filterChoice).orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (n == 1) "1 name" else "$n names", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    }
+                },
+                actions = {
+                    if (hits.isNotEmpty()) Text(
+                        "${findAt.coerceIn(0, hits.size - 1) + 1}/${hits.size}",
+                        style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    IconButton(onClick = { stepTo((findAt.coerceIn(0, hits.size - 1) - 1 + hits.size) % hits.size) }, enabled = hits.size > 1) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, "Previous name")
+                    }
+                    IconButton(onClick = { stepTo((findAt.coerceIn(0, hits.size - 1) + 1) % hits.size) }, enabled = hits.size > 1) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, "Next name")
+                    }
+                    IconButton(onClick = { filterSheet = true }) { Icon(Icons.Outlined.FilterList, "Change filter") }
+                },
+            ) else if (finding) TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = bg),
                 navigationIcon = { IconButton(onClick = { closeFind() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close find") } },
                 title = {
@@ -831,7 +876,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         style = MaterialTheme.typography.labelLarge,
                         color = if (hits.isEmpty()) scheme.error else scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+                    ) else IconButton(onClick = { closeFind(); filterSheet = true }) { Icon(Icons.Outlined.FilterList, "Filter by lists") }
                     IconButton(onClick = { findAt = (findAt - 1 + hits.size) % hits.size }, enabled = hits.size > 1) {
                         Icon(Icons.Outlined.KeyboardArrowUp, "Previous match")
                     }
@@ -884,6 +929,11 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                             text = { Text(if (session.vault) "Move out to notes" else "Move to private notes") },
                             leadingIcon = { Icon(if (session.vault) Icons.Outlined.Unarchive else Icons.Outlined.Shield, null) },
                             onClick = { menu = false; push(); vm.moveEditorNote() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Filter by lists") },
+                            leadingIcon = { Icon(Icons.Outlined.FilterList, null) },
+                            onClick = { menu = false; filterSheet = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Copy all text") },
@@ -1080,7 +1130,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         if (changed) push() else state.noteCaret()
                     },
                     textStyle = MaterialTheme.typography.headlineSmall.copy(color = textColor, fontWeight = FontWeight.SemiBold),
-                    visualTransformation = if (finding || flash != null) FindTransformation(marksFor(FindInNote.TITLE)) else VisualTransformation.None,
+                    visualTransformation = if (finding || filterOn || flash != null) FindTransformation(marksFor(FindInNote.TITLE)) else VisualTransformation.None,
                     cursorBrush = SolidColor(scheme.primary),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
@@ -1129,7 +1179,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                             val count by remember(b, index) {
                                 derivedStateOf { b.source.items?.size ?: NameLists.near(state.model(), index).size }
                             }
-                            WheelCard(count, b.source.items != null) { wheelAt = b.key }
+                            WheelCard(count, b.source.items != null) { wheelAt = b.key; wheelFilter = if (filterOn) null else false }
                         }
                         b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index), { l -> tapLink(b, l) }) { s -> push(s) }
                         else -> TextBlock(
@@ -1165,6 +1215,20 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     linkFor?.let { e ->
         LinkDialog(vm, e.text, onPick = { ref -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
     }
+    if (filterSheet) filter?.let { f ->
+        FilterSheet(
+            f, filterChoice,
+            onChoice = { filterChoice = it; stepTo(0); if (f.matches(it).isEmpty()) filterOn = false },
+            onShow = { name ->
+                filterSheet = false
+                filterOn = true
+                focusManager.clearFocus() // no keyboard over the marked names
+                val all = f.hits(filterChoice)
+                stepTo(if (name == null) 0 else all.indexOf(f.hits(filterChoice, name).firstOrNull()).coerceAtLeast(0))
+            },
+            onDismiss = { filterSheet = false },
+        )
+    }
     chooseLists?.let { l ->
         ChooseListsDialog(l, onLink = { chooseLists = null; linkList(it) }, onDismiss = { chooseLists = null })
     }
@@ -1196,7 +1260,32 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 push(true)
                 wheelAt = state.blocks.firstOrNull { it.source === changed }?.key
             }
-            WheelDialog(
+            val f = filter.takeIf { filterOn }
+            /** The filter's names, each with a place in this note and its link if one of its places has one. */
+            fun filtered() = f?.names(filterChoice).orEmpty().map { (key, name) ->
+                val places = f!!.hits(filterChoice, key).map { NameLists.Entry(it.block, it.range.first, it.range.last + 1, name) }
+                val refs = places.map { e -> SpanOps.links(state.blocks[e.block].spans).firstOrNull { it.start < e.end && it.end > e.start }?.ref }
+                val i = refs.indexOfFirst { it != null }.coerceAtLeast(0)
+                places[i] to refs[i]
+            }
+            if (wheelFilter == null && f != null) PickFromDialog(
+                listName = if (wheel.items != null) "This picker's own entries" else NameLists.heading(state.model(), list)?.let { "$it list" } ?: "The list next to it",
+                listSize = wheel.items?.size ?: list.size,
+                filter = f.label(filterChoice), filterSize = f.matches(filterChoice).size,
+                onPick = { wheelFilter = it }, onDismiss = { wheelAt = null },
+            ) else if (wheelFilter == true && f != null) {
+                val found = remember(f, filterChoice) { filtered() }
+                WheelDialog(
+                    entries = remember(found) { found.map { (e, ref) -> WheelEntry(e.text, ref) } },
+                    own = false, listSize = found.size, filter = f.label(filterChoice),
+                    onItems = {},
+                    onOpen = { w ->
+                        wheelAt = null
+                        found.firstOrNull { it.first.text == w.text }?.let { (e, ref) -> ref?.let { openLink(e, it) } }
+                    },
+                    onRemove = {}, onDismiss = { wheelAt = null },
+                )
+            } else WheelDialog(
                 entries = wheel.items?.map { WheelEntry(it) } ?: list.map { e ->
                     WheelEntry(e.text, SpanOps.links(state.blocks[e.block].spans).firstOrNull { it.start < e.end && it.end > e.start }?.ref)
                 },

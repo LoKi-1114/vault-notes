@@ -14,8 +14,8 @@ android {
         // 30+: Keystore keys that open with fingerprint OR screen-lock PIN (setUserAuthenticationParameters).
         minSdk = 30
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.3.3"
+        versionCode = 16
+        versionName = "0.4.0"
     }
 
     // Every APK must be signed with the same key or it won't install over the app on the phone. local.properties

@@ -4,7 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,12 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,7 +41,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,6 +117,8 @@ private val sliceInk = Color(0xFF1C1B1F)
 @Composable
 fun WheelDialog(
     entries: List<WheelEntry>, own: Boolean, listSize: Int,
+    /** Set when the names are the filter's results ("Cricket + 30s"): then there is nothing to change or remove. */
+    filter: String? = null,
     onItems: (List<String>?) -> Unit, onOpen: (WheelEntry) -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -119,6 +128,9 @@ fun WheelDialog(
     var picked by remember(entries) { mutableStateOf<WheelEntry?>(null) }
     var spinning by remember { mutableStateOf(false) }
     val angle = remember { Animatable(0f) }
+    val reel = remember(entries) { !WheelMath.fitsWheel(entries.map { it.text }) }
+    var strip by remember(entries) { mutableStateOf<List<Int>>(if (entries.isEmpty()) emptyList() else List(REEL_ROWS) { it % entries.size }) }
+    val roll = remember(entries) { Animatable(0f) }
     val random = remember { SecureRandom() }
 
     fun spin() {
@@ -127,11 +139,20 @@ fun WheelDialog(
         picked = null
         // The winner is drawn first, every entry with the same chance; the wheel then turns to it.
         val index = random.nextInt(entries.size)
-        val stop = WheelMath.stopAngle(angle.value, index, entries.size, turns = 5, offset = random.nextFloat() * 0.8f - 0.4f)
+        val easing = CubicBezierEasing(.12f, .7f, .1f, 1f)
         scope.launch {
             try {
-                angle.animateTo(stop, tween(4200, easing = CubicBezierEasing(.12f, .7f, .1f, 1f)))
-                angle.snapTo(stop % 360f)
+                if (reel) {
+                    // Only a few dozen names roll past, however many there are.
+                    val from = roll.value.toInt()
+                    strip = WheelMath.strip(strip.subList(from, from + REEL_ROWS), index, entries.size, rows = 45, after = REEL_ROWS / 2) { random.nextInt(it) }
+                    roll.snapTo(0f)
+                    roll.animateTo((strip.size - REEL_ROWS).toFloat(), tween(3600, easing = easing))
+                } else {
+                    val stop = WheelMath.stopAngle(angle.value, index, entries.size, turns = 5, offset = random.nextFloat() * 0.8f - 0.4f)
+                    angle.animateTo(stop, tween(4200, easing = easing))
+                    angle.snapTo(stop % 360f)
+                }
                 picked = entries[index]
             } finally {
                 spinning = false
@@ -151,13 +172,14 @@ fun WheelDialog(
                         Text(
                             when {
                                 editing -> "One name or phrase per line"
+                                filter != null -> "${entries.size} names from the filter: $filter"
                                 own -> "${entries.size} of your own entries"
                                 else -> "${entries.size} from the list in this note"
                             },
                             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
                         )
                     }
-                    if (!editing) {
+                    if (!editing && filter == null) {
                         IconButton(onClick = { text = entries.joinToString("\n") { it.text }; editing = true }, enabled = !spinning) { Icon(Icons.Outlined.Edit, "Change entries") }
                         IconButton(onClick = onRemove) { Icon(Icons.Outlined.Delete, "Remove random picker") }
                     }
@@ -186,7 +208,8 @@ fun WheelDialog(
                         ) { Text("Save") }
                     }
                 } else {
-                    Box(Modifier.padding(top = 12.dp).widthIn(max = 340.dp).fillMaxWidth().aspectRatio(1f)) {
+                    if (reel) Reel(entries, strip, { roll.value }, picked != null, Modifier.padding(top = 16.dp).clickable(enabled = !spinning) { spin() })
+                    else Box(Modifier.padding(top = 12.dp).widthIn(max = 340.dp).fillMaxWidth().aspectRatio(1f)) {
                         Wheel(entries, Modifier.fillMaxSize().padding(top = 10.dp).graphicsLayer { rotationZ = angle.value }.clip(androidx.compose.foundation.shape.CircleShape).clickable(enabled = !spinning) { spin() })
                         val pointer = scheme.primary
                         Canvas(Modifier.size(26.dp).align(Alignment.TopCenter)) {
@@ -195,10 +218,10 @@ fun WheelDialog(
                     }
                     Text(
                         picked?.text ?: if (spinning) "…" else if (entries.size < 2) "Add at least two names" else "Tap Spin",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = if ((picked?.text?.length ?: 0) > 60) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                         fontWeight = if (picked != null) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (picked != null) scheme.primary else scheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center, maxLines = 12, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     Row {
@@ -212,6 +235,57 @@ fun WheelDialog(
             }
         }
     }
+}
+
+/** Rows of the reel on screen; the middle one is the pick. */
+private const val REEL_ROWS = 5
+private val reelRow = 48.dp
+
+/** Many or long names: they roll past the middle row, like on a slot machine. [at] = the strip's row at the top. */
+@Composable
+private fun Reel(entries: List<WheelEntry>, strip: List<Int>, at: () -> Float, done: Boolean, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val top by remember(strip) { derivedStateOf { at().toInt() } }
+    Box(modifier.fillMaxWidth().height(reelRow * REEL_ROWS).clip(RoundedCornerShape(16.dp)).background(scheme.surfaceContainerLowest)) {
+        Box(Modifier.align(Alignment.Center).fillMaxWidth().height(reelRow).background(if (done) scheme.primaryContainer else scheme.secondaryContainer))
+        for (row in top..(top + REEL_ROWS).coerceAtMost(strip.lastIndex)) key(row) {
+            Text(
+                entries[strip[row]].text, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().height(reelRow).graphicsLayer {
+                    val y = row - at()
+                    translationY = y * reelRow.toPx()
+                    alpha = 1f - (kotlin.math.abs(y - REEL_ROWS / 2) / (REEL_ROWS / 2 + 1)).coerceIn(0f, 1f) * .8f
+                }.wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 16.dp),
+            )
+        }
+    }
+}
+
+/** A filter is on and a random picker was tapped: from its list, or from the names the filter found? */
+@Composable
+fun PickFromDialog(listName: String, listSize: Int, filter: String, filterSize: Int, onPick: (fromFilter: Boolean) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pick from") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                @Composable
+                fun choice(name: String, detail: String, on: Boolean, fromFilter: Boolean) = OutlinedButton(
+                    onClick = { onPick(fromFilter) }, enabled = on, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(name, style = MaterialTheme.typography.titleSmall)
+                        Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                choice(listName, if (listSize == 1) "1 name" else "$listSize names", listSize >= 2, false)
+                choice("Filter results", "$filter · " + if (filterSize == 1) "only 1 name" else "$filterSize names", filterSize >= 2, true)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
