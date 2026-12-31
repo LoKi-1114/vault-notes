@@ -337,7 +337,8 @@ changed on top of it:
 - **Filter by lists** (More menu, or the icon in the empty find bar): `data/ListFilter.kt` + `ui/FilterSheet.kt`. List titles are
   categories (`NameLists.heading`; a note that is one untitled list uses the note's title). Lists of other notes in the same
   space are offered when they share a name with this note; same title = merged. A short name counts as the longer one only
-  if exactly one longer name has it ("Bumrah"). All / any switch. Hits go through the find bar's marks and arrows
+  if exactly one longer name has it ("Bumrah"). Match all / Match any. Every place of a name is marked, but the counter and arrows take each name once
+  (`stops`, the user's choice). Hits go through the find bar's marks and arrows
   (`filterOn`); `EditorSession.filter` keeps it while a linked note is open.
 - **Random picker**: with a filter on it asks list or filter results (`PickFromDialog`, `wheelFilter`). Over 20 names, or one
   over 30 characters: a reel (`Reel`, `WheelMath.strip`) instead of the wheel.

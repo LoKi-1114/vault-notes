@@ -713,11 +713,13 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     val findFocus = remember { FocusRequester() }
     val hits by remember(state) {
         derivedStateOf {
-            if (filterOn) filter?.hits(filterChoice).orEmpty()
+            if (filterOn) filter?.stops(filterChoice).orEmpty() // each name counts once
             else if (!finding || findText.isBlank()) emptyList()
             else FindInNote.find(findText, state.title.text, state.blocks.map { if (it.isImage) null else it.text })
         }
     }
+    /** Every place of the filter's names: all are marked, also where the arrows don't stop. */
+    val filterMarks by remember(state) { derivedStateOf { if (filterOn) filter?.hits(filterChoice).orEmpty() else emptyList() } }
     val currentHit = hits.getOrNull(findAt.coerceIn(0, (hits.size - 1).coerceAtLeast(0)))
     val hitBg = scheme.tertiaryContainer
     val hitCurrentBg = scheme.tertiary
@@ -725,7 +727,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     fun marksFor(block: Int): FindMarks {
         flash?.let { if (!finding && !filterOn) return if (it.block == block) FindMarks(listOf(it.range), it.range, hitBg, hitCurrentBg, hitCurrentFg) else FindMarks.NONE }
         if ((!finding && !filterOn) || hits.isEmpty()) return FindMarks.NONE
-        val mine = hits.filter { it.block == block }
+        val mine = (if (filterOn) filterMarks else hits).filter { it.block == block }
         if (mine.isEmpty()) return FindMarks.NONE
         return FindMarks(mine.map { it.range }, currentHit?.takeIf { it.block == block }?.range, hitBg, hitCurrentBg, hitCurrentFg)
     }
@@ -1223,7 +1225,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 filterSheet = false
                 filterOn = true
                 focusManager.clearFocus() // no keyboard over the marked names
-                val all = f.hits(filterChoice)
+                val all = f.stops(filterChoice)
                 stepTo(if (name == null) 0 else all.indexOf(f.hits(filterChoice, name).firstOrNull()).coerceAtLeast(0))
             },
             onDismiss = { filterSheet = false },

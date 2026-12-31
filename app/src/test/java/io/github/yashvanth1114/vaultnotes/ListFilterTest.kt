@@ -77,6 +77,13 @@ class ListFilterTest {
         val c = f.of(false, "Cricket", "30s", "Men", "Indian")
         val marked = f.hits(c).map { note.substring(it.range.first, it.range.last + 1) }
         assertEquals(listOf("Virat Kohli", "Jasprit Bumrah", "Virat Kohli", "Bumrah", "JASPRIT BUMRAH", "Virat Kohli", "Virat Kohli", "Jasprit Bumrah"), marked)
+        // The arrows stop once per name, at its first place; those are marked places too.
+        assertEquals(listOf("Virat Kohli", "Jasprit Bumrah"), f.stops(c).map { note.substring(it.range.first, it.range.last + 1) })
+        assertTrue(f.hits(c).containsAll(f.stops(c)))
+        for (any in listOf(true, false)) for (a in f.categories) for (b in f.categories) Choice(setOf(a.key, b.key), any).let { x ->
+            assertEquals(f.names(x).size, f.stops(x).size)
+            assertEquals(f.stops(x).sortedBy { it.range.first }, f.stops(x))
+        }
         val bumrah = f.names(c).last().first
         assertEquals(4, f.hits(c, bumrah).size)
     }

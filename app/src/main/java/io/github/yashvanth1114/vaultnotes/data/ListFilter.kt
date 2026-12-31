@@ -102,9 +102,16 @@ object ListFilter {
         /** Every place where a fitting name is in this note's lists; only the place(s) of [name] if given. */
         fun hits(choice: Choice, name: String? = null): List<FindInNote.Hit> {
             val fit = matches(choice)
-            return places.filter { (k, _) -> k in fit && (name == null || k == name) }
-                .map { (_, e) -> FindInNote.Hit(e.block, e.start until e.start + nameOf(e).length) }
+            return places.filter { (k, _) -> k in fit && (name == null || k == name) }.map { hit(it.second) }
         }
+
+        /** Where the arrows stop: the first place of every fitting name (its other places are only marked). */
+        fun stops(choice: Choice): List<FindInNote.Hit> {
+            val fit = matches(choice)
+            return places.filter { it.first in fit }.distinctBy { it.first }.map { hit(it.second) }
+        }
+
+        private fun hit(e: NameLists.Entry) = FindInNote.Hit(e.block, e.start until e.start + nameOf(e).length)
 
         /** "Cricket + 30s", or "Cricket or 30s". */
         fun label(choice: Choice): String =
