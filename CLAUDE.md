@@ -350,6 +350,8 @@ changed on top of it:
 - 178 JVM tests pass; emulator-tested. NOT tested on a device: the filter and the link review in private notes.
 
 ## Pick up here
+0000000000000. 0.4.0 is on GitHub release v0.4.0; the local clone was deleted again (user's request, see Session 13 for setting it up).
+    Ask how it goes on the phone: filter by lists, link review, picker without repeats, all of it in private notes too.
 000000000000. 0.3.3 is on GitHub release v0.3.3; the user updates the phone from there. Ask how it goes on the phone: linked
     names, random picker, typing in long notes, "Copy all text" (do links survive a paste there?), links in private notes.
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.
