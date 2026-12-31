@@ -87,7 +87,7 @@ fun FilterSheet(
                 }
                 if (ticked > 0) item { // from the first one on: with "any", lists that share no name can be ticked together
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
-                        listOf(false to "In all of them", true to "In any of them").forEachIndexed { i, (any, label) ->
+                        listOf(false to "Match all", true to "Match any").forEachIndexed { i, (any, label) ->
                             SegmentedButton(choice.any == any, onClick = { onChoice(choice.copy(any = any)) }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
                         }
                     }
