@@ -105,6 +105,8 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
     var newFolder by rememberSaveable { mutableStateOf(false) }
     var shareNote by remember { mutableStateOf<Note?>(null) }
     var shareKey by remember { mutableStateOf<javax.crypto.SecretKey?>(null) }
+    // Back leaves the search first (then a selection, handled below, wins over it).
+    BackHandler(enabled = query.isNotEmpty()) { if (vault) vm.searchPrivate("") else vm.search("") }
     BackHandler(enabled = selecting) { selection = emptySet() }
 
     Scaffold(
@@ -314,7 +316,7 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                     },
                     onLongClick = { n -> selection = selection + n.id },
                     thumb = { n -> vm.thumbnail(vault, n) },
-                    query = query,
+                    query = if (vault) vm.vaultList.query else vm.notesQuery,
                     matches = matches,
                     position = if (vault) vm.vaultListPosition else vm.listPosition,
                 )
@@ -391,6 +393,7 @@ fun SearchField(value: String, hint: String, onChange: (String) -> Unit) {
     }
 }
 
+/** [query]: the search [list] was worked out for (not what is in the search bar, which is a moment ahead of it). */
 @Composable
 private fun NotesGrid(
     list: List<Note>,
@@ -407,8 +410,10 @@ private fun NotesGrid(
     val searching = query.isNotBlank()
     val pinned = if (searching) emptyList() else list.filter { it.pinned }
     val others = if (searching) list else list.filter { !it.pinned }
-    // Kept in the view model, so coming back from a note returns to the same place in the list.
-    val gridState = position.grid
+    // Kept in the view model, so coming back from a note returns to the same place in the list. Search results scroll
+    // on their own, so the whole list is still where it was when the search is cleared.
+    val gridState = if (searching) position.searchGrid else position.grid
+    androidx.compose.runtime.key(searching) { // pinned notes showing up again after a search are not newly pinned
     // A newly pinned note goes to the top: scroll there so it doesn't vanish above the screen.
     // Also back to the top when the search changes, so the best match is the first thing seen.
     val pinnedIds = pinned.map { it.id }.toSet()
@@ -444,6 +449,7 @@ private fun NotesGrid(
     }
     // In the 12 dp gap at the right of the cards, so it never covers a note.
     VerticalScrollbar(rememberScrollbarAdapter(gridState), Modifier.align(Alignment.CenterEnd))
+    }
     }
 }
 

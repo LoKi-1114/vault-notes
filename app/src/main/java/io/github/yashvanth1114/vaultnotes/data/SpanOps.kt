@@ -6,8 +6,8 @@ object SpanOps {
     /** Merge touching/overlapping spans of the same style, drop empty ones, sort. */
     fun clean(spans: List<Span>, length: Int = Int.MAX_VALUE): List<Span> {
         val out = ArrayList<Span>()
-        for ((style, list) in spans.groupBy { it.style }) {
-            val sorted = list.map { Span(it.start.coerceIn(0, length), it.end.coerceIn(0, length), style) }
+        for (list in spans.groupBy { it.style to it.ref }.values) {
+            val sorted = list.map { it.copy(start = it.start.coerceIn(0, length), end = it.end.coerceIn(0, length)) }
                 .filter { it.end > it.start }.sortedBy { it.start }
             var cur: Span? = null
             for (s in sorted) {
@@ -26,7 +26,7 @@ object SpanOps {
     fun slice(spans: List<Span>, start: Int, end: Int): List<Span> =
         spans.mapNotNull {
             val s = maxOf(it.start, start); val e = minOf(it.end, end)
-            if (e > s) Span(s - start, e - start, it.style) else null
+            if (e > s) it.copy(start = s - start, end = e - start) else null
         }
 
     /**
@@ -41,7 +41,7 @@ object SpanOps {
         val out = spans.mapNotNull { sp ->
             val a = firstAtOrAfter(sp.start)
             val b = firstAtOrAfter(sp.end)
-            if (b <= a) null else Span(ti[a], ti[b - 1] + 1, sp.style)
+            if (b <= a) null else sp.copy(start = ti[a], end = ti[b - 1] + 1)
         }
         return clean(out, to.length)
     }
@@ -87,7 +87,7 @@ object SpanOps {
             var first = -1
             var last = -1
             for (k in s until e) if (map[k] >= 0) { if (first < 0) first = map[k]; last = map[k] }
-            if (first < 0) null else Span(first, last + 1, sp.style)
+            if (first < 0) null else sp.copy(start = first, end = last + 1)
         }
         return clean(out, to.length)
     }
@@ -131,9 +131,9 @@ object SpanOps {
         return null
     }
 
-    /** Styles in effect at a cursor position (the character before it, like most editors). */
+    /** Styles in effect at a cursor position (the character before it, like most editors). Typing never makes links. */
     fun stylesAt(spans: List<Span>, pos: Int): Set<Style> =
-        spans.filter { if (pos == 0) it.start == 0 && it.end > 0 else it.start < pos && it.end >= pos }.map { it.style }.toSet()
+        spans.filter { if (pos == 0) it.start == 0 && it.end > 0 else it.start < pos && it.end >= pos }.filter { it.style != Style.LINK }.map { it.style }.toSet()
 
     /** Whether every character of [start, end) has [style]. */
     fun covers(spans: List<Span>, start: Int, end: Int, style: Style): Boolean {
@@ -152,12 +152,23 @@ object SpanOps {
         if (covers(spans, start, end, style)) remove(spans, start, end, style)
         else clean(spans + Span(start, end, style))
 
+    /** The links alone. */
+    fun links(spans: List<Span>): List<Span> = spans.filter { it.style == Style.LINK }
+
+    /** Link [start, end) to [ref]. A link that was (partly) there is replaced as a whole. */
+    fun link(spans: List<Span>, start: Int, end: Int, ref: NoteRef): List<Span> =
+        clean(unlink(spans, start, end) + Span(start, end, Style.LINK, ref))
+
+    /** Take away every link that touches [start, end). */
+    fun unlink(spans: List<Span>, start: Int, end: Int): List<Span> =
+        spans.filter { it.style != Style.LINK || it.end <= start || it.start >= end }
+
     fun remove(spans: List<Span>, start: Int, end: Int, style: Style): List<Span> =
         clean(spans.flatMap {
             if (it.style != style || it.end <= start || it.start >= end) listOf(it)
             else listOfNotNull(
-                if (it.start < start) Span(it.start, start, style) else null,
-                if (it.end > end) Span(end, it.end, style) else null,
+                if (it.start < start) it.copy(end = start) else null,
+                if (it.end > end) it.copy(start = end) else null,
             )
         })
 
@@ -184,7 +195,7 @@ object SpanOps {
             p == delEnd && !(isEnd && p == delStart) -> p + delta
             else -> delStart // inside the deleted part, or an end exactly at the edit point (insertion isn't styled by it)
         }
-        val moved = spans.map { Span(map(it.start, false), map(it.end, true), it.style) }
+        val moved = spans.map { it.copy(start = map(it.start, false), end = map(it.end, true)) }
         val added = if (inserted > 0) typing.map { Span(delStart, delStart + inserted, it) } else emptyList()
         return clean(moved + added, new.length)
     }

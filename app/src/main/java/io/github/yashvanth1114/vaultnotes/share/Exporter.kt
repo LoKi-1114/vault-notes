@@ -108,6 +108,7 @@ object Exporter {
                 Style.STRIKE -> StrikethroughSpan()
                 Style.HIGHLIGHT -> BackgroundColorSpan(0xFFFFE866.toInt())
                 Style.BIG -> RelativeSizeSpan(1.35f)
+                Style.LINK -> continue
             }
             s.setSpan(what, sp.start.coerceIn(0, b.text.length), sp.end.coerceIn(0, b.text.length), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (sp.style == Style.BIG) s.setSpan(StyleSpan(Typeface.BOLD), sp.start, sp.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -124,7 +125,8 @@ object Exporter {
     }
 
     /** Lays the note out [width] units wide; [u] = size of one "dp" in output units; pictures at most [maxPicH] tall. */
-    private fun layoutNote(note: Note, width: Int, u: Float, maxPicH: Float, image: (Block.Image) -> ByteArray?): List<Row> {
+    private fun layoutNote(full: Note, width: Int, u: Float, maxPicH: Float, image: (Block.Image) -> ByteArray?): List<Row> {
+        val note = TextFormats.forSharing(full)
         val ink = 0xFF1C1B1F.toInt()
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink; textSize = 22 * u; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -159,6 +161,7 @@ object Exporter {
                     if (h > maxPicH) { w *= maxPicH / h; h = maxPicH }
                     rows += PicRow(bmp, w, h, 10 * u)
                 }
+                is Block.Wheel -> Unit
             }
         }
         return rows

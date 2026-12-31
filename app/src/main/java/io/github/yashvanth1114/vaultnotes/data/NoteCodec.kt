@@ -13,11 +13,16 @@ object NoteCodec {
             when (b) {
                 is Block.Text -> {
                     o.put("t", "x").put("s", b.text)
-                    if (b.spans.isNotEmpty()) o.put("m", JSONArray().apply {
-                        b.spans.forEach { put(JSONArray().put(it.start).put(it.end).put(it.style.code)) }
-                    })
+                    if (b.spans.isNotEmpty()) o.put("m", spansArray(b.spans))
                 }
-                is Block.Check -> o.put("t", "c").put("s", b.text).put("d", b.done)
+                is Block.Check -> {
+                    o.put("t", "c").put("s", b.text).put("d", b.done)
+                    if (b.links.isNotEmpty()) o.put("m", spansArray(b.links))
+                }
+                is Block.Wheel -> {
+                    o.put("t", "w")
+                    if (b.items != null) o.put("e", JSONArray().apply { b.items.forEach { put(it) } })
+                }
                 is Block.Image -> {
                     o.put("t", "i").put("id", b.id).put("w", b.width).put("h", b.height)
                     if (b.sketch != null) o.put("k", b.sketch)
@@ -26,6 +31,23 @@ object NoteCodec {
             arr.put(o)
         }
         return arr
+    }
+
+    private fun spansArray(spans: List<Span>) = JSONArray().apply {
+        spans.forEach { sp ->
+            put(JSONArray().put(sp.start).put(sp.end).put(sp.style.code).apply { sp.ref?.let { put(it.encode()) } })
+        }
+    }
+
+    private fun spansFrom(m: JSONArray?, length: Int): List<Span> {
+        if (m == null) return emptyList()
+        val spans = (0 until m.length()).mapNotNull { j ->
+            val a = m.getJSONArray(j)
+            val style = Style.of(a.getString(2)) ?: return@mapNotNull null
+            val ref = if (style == Style.LINK) NoteRef.decode(a.optString(3)) ?: return@mapNotNull null else null
+            Span(a.getInt(0), a.getInt(1), style, ref)
+        }
+        return SpanOps.clean(spans, length)
     }
 
     fun blocksToJson(blocks: List<Block>): String = blocksArray(blocks).toString()
@@ -37,16 +59,10 @@ object NoteCodec {
             val o = arr.getJSONObject(i)
             val s = o.optString("s", "")
             out += when (o.optString("t")) {
-                "c" -> Block.Check(s, o.optBoolean("d", false))
+                "c" -> Block.Check(s, o.optBoolean("d", false), SpanOps.links(spansFrom(o.optJSONArray("m"), s.length)))
+                "w" -> Block.Wheel(o.optJSONArray("e")?.let { e -> (0 until e.length()).map { e.getString(it) } })
                 "i" -> Block.Image(o.getString("id"), o.optInt("w"), o.optInt("h"), o.optString("k").ifEmpty { null })
-                else -> {
-                    val m = o.optJSONArray("m")
-                    val spans = if (m == null) emptyList() else (0 until m.length()).mapNotNull { j ->
-                        val a = m.getJSONArray(j)
-                        Style.of(a.getString(2))?.let { st -> Span(a.getInt(0), a.getInt(1), st) }
-                    }
-                    Block.Text(s, SpanOps.clean(spans, s.length))
-                }
+                else -> Block.Text(s, spansFrom(o.optJSONArray("m"), s.length))
             }
         }
         return out.ifEmpty { listOf(Block.Text("")) }

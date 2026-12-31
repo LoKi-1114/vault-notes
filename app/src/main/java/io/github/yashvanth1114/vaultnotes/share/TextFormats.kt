@@ -9,8 +9,20 @@ import java.util.Base64
 /** Text forms of a note (pure Kotlin, unit-tested). */
 object TextFormats {
 
+    /**
+     * What leaves the app: a random picker with its own entries becomes a line of text, one that uses the note's list is
+     * left out (the list is there). Links to other notes stay plain text.
+     */
+    fun forSharing(note: Note): Note =
+        if (note.blocks.none { it is Block.Wheel }) note
+        else note.copy(blocks = note.blocks.mapNotNull { b ->
+            if (b !is Block.Wheel) b
+            else b.items?.takeIf { it.isNotEmpty() }?.let { Block.Text("Random picker: " + it.joinToString(", ")) }
+        })
+
     /** The text cut where styles change: (piece, styles of that piece). */
-    fun segments(text: String, spans: List<Span>): List<Pair<String, Set<Style>>> {
+    fun segments(text: String, all: List<Span>): List<Pair<String, Set<Style>>> {
+        val spans = all.filter { it.style != Style.LINK }
         val cuts = (spans.flatMap { listOf(it.start, it.end) } + 0 + text.length)
             .filter { it in 0..text.length }.toSortedSet().toList()
         return cuts.zipWithNext().filter { (a, b) -> b > a }.map { (a, b) ->
@@ -20,25 +32,27 @@ object TextFormats {
 
     fun plain(note: Note): String = buildString {
         if (note.title.isNotBlank()) append(note.title.trim()).append("\n\n")
-        note.blocks.forEachIndexed { i, b ->
+        forSharing(note).blocks.forEachIndexed { i, b ->
             if (i > 0) append('\n')
             when (b) {
                 is Block.Text -> append(b.text)
                 is Block.Check -> append(if (b.done) "☑ " else "☐ ").append(b.text)
                 is Block.Image -> append(if (b.sketch != null) "[Drawing]" else "[Picture]")
+                is Block.Wheel -> Unit
             }
         }
     }.trimEnd()
 
     fun markdown(note: Note): String = buildString {
         if (note.title.isNotBlank()) append("# ").append(note.title.trim()).append("\n\n")
-        note.blocks.forEachIndexed { i, b ->
+        forSharing(note).blocks.forEachIndexed { i, b ->
             if (i > 0) append('\n')
             when (b) {
                 // Markdown joins single line breaks; two trailing spaces keep them.
                 is Block.Text -> append(markdownText(b).split('\n').joinToString("  \n"))
                 is Block.Check -> append(if (b.done) "- [x] " else "- [ ] ").append(b.text)
                 is Block.Image -> append(if (b.sketch != null) "*[Drawing]*" else "*[Picture]*")
+                is Block.Wheel -> Unit
             }
         }
     }.trimEnd() + "\n"
@@ -73,7 +87,7 @@ object TextFormats {
         append("</style></head><body>\n")
         if (note.title.isNotBlank()) append("<h1>").append(esc(note.title.trim())).append("</h1>\n")
         var inList = false
-        for (b in note.blocks) {
+        for (b in forSharing(note).blocks) {
             if (b is Block.Check) {
                 if (!inList) { append("<ul>\n"); inList = true }
                 append(if (b.done) "<li class=\"done\">" else "<li>")
@@ -107,12 +121,12 @@ object TextFormats {
 
     private fun openTag(s: Style) = when (s) {
         Style.BOLD -> "<b>"; Style.ITALIC -> "<i>"; Style.UNDERLINE -> "<u>"; Style.STRIKE -> "<s>"
-        Style.HIGHLIGHT -> "<mark>"; Style.BIG -> "<span class=\"big\">"
+        Style.HIGHLIGHT -> "<mark>"; Style.BIG -> "<span class=\"big\">"; Style.LINK -> ""
     }
 
     private fun closeTag(s: Style) = when (s) {
         Style.BOLD -> "</b>"; Style.ITALIC -> "</i>"; Style.UNDERLINE -> "</u>"; Style.STRIKE -> "</s>"
-        Style.HIGHLIGHT -> "</mark>"; Style.BIG -> "</span>"
+        Style.HIGHLIGHT -> "</mark>"; Style.BIG -> "</span>"; Style.LINK -> ""
     }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")

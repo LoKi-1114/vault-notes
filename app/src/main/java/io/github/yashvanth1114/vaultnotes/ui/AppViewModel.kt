@@ -27,6 +27,8 @@ import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.ImageStore
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteCodec
+import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.Prefs
 import io.github.yashvanth1114.vaultnotes.data.PublicStore
 import io.github.yashvanth1114.vaultnotes.data.matches
@@ -71,6 +73,8 @@ sealed interface Screen {
 /** Where a notes list is scrolled to, kept while a note is open so Back returns to the same place. */
 class ListPosition {
     val grid = androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState()
+    /** The same for search results, so a search never moves the whole list. */
+    val searchGrid = androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState()
     /** The search the list was last shown with (null = not shown yet). */
     var query: String? = null
 }
@@ -84,7 +88,14 @@ class EditorSession(val vault: Boolean, initial: Note, var lockKey: SecretKey?) 
     val isNew = initial.id == 0L
     /** Opened from the search results with this query: the editor scrolls to the match and flashes it once. */
     var jumpTo: String? = null
+    /** Opened by tapping a linked name: go to that place and mark it for a moment (the link, the name). */
+    var linkedFrom: Pair<NoteRef, String>? = null
+    /** Where to scroll to: coming back from a linked note, or (set when leaving) for coming back later. */
+    var scroll: Int? = null
 }
+
+/** A note to link to, with what its row shows for the search. */
+class LinkCandidate(val note: Note, val match: Search.CardMatch?)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NotesApp
@@ -243,7 +254,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun back() {
         when (val top = stack.lastOrNull()) {
-            Screen.Editor -> closeEditor()
+            Screen.Editor -> if (trail.isEmpty()) closeEditor() else backFromLink()
             Screen.Vault -> lockVault()
             null, Screen.Home -> Unit
             else -> stack.removeAt(stack.lastIndex).also { if (top is Screen.Trash) refresh() }
@@ -810,6 +821,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val key = vaultKey
             viewModelScope.launch { saveSession(s, vaultKeyOverride = key) }
             editor = null
+            dropTrail()
         }
         vaultKey = null
         vaultOpen = false
@@ -1135,23 +1147,143 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = editor ?: run { stack.remove(Screen.Editor); return }
         saveJob?.cancel()
         editor = null
+        dropTrail()
         stack.remove(Screen.Editor)
-        viewModelScope.launch {
-            if (s.note.isBlank && s.note.id != 0L) {
-                // Everything was erased: drop the empty note instead of keeping a blank card.
-                withContext(Dispatchers.IO) {
-                    if (s.vault) vaultKey?.let { vaultStore.delete(listOf(s.note.id)) } else publicStore.delete(listOf(s.note.id))
-                    Reminders.cancel(app, s.vault, s.note.id)
-                }
-                if (s.vault) reloadVault()
-            } else {
-                saveSession(s)
+        viewModelScope.launch { finish(s) }
+    }
+
+    /** Saves a note that is being closed. */
+    private suspend fun finish(s: EditorSession) {
+        if (s.note.isBlank && s.note.id != 0L) {
+            // Everything was erased: drop the empty note instead of keeping a blank card.
+            withContext(Dispatchers.IO) {
+                if (s.vault) vaultKey?.let { vaultStore.delete(listOf(s.note.id)) } else publicStore.delete(listOf(s.note.id))
+                Reminders.cancel(app, s.vault, s.note.id)
             }
-            if (!s.vault && s.lockKey != null) images.evictAll()
-            s.lockKey = null
-            refresh()
+            if (s.vault) reloadVault()
+        } else {
+            saveSession(s)
+        }
+        if (!s.vault && s.lockKey != null) images.evictAll()
+        s.lockKey = null
+        refresh()
+    }
+
+    // ================================================================ links between notes
+
+    /** Notes left by tapping a linked name, the last one at the end: Back returns to them. Same space as [editor]. */
+    private val trail = ArrayList<EditorSession>()
+    /** A linked note is being opened or left (a second tap or Back meanwhile does nothing). */
+    private var linking = false
+
+    private fun dropTrail() {
+        trail.forEach { it.lockKey = null }
+        trail.clear()
+    }
+
+    /** Notes the open note can link to: the others in the same space (normal or private). */
+    private suspend fun linkable(s: EditorSession): List<Note> {
+        val all = if (s.vault) vaultAll.filter { it.deleted == null } else withContext(Dispatchers.IO) { publicStore.list(false) }
+        return all.filter { it.id != s.note.id }
+    }
+
+    /** The notes search, for choosing the note to link to. */
+    suspend fun linkCandidates(query: String): List<LinkCandidate> {
+        val s = editor ?: return emptyList()
+        val all = linkable(s)
+        val cache = if (s.vault) vaultSearchCache else publicSearchCache
+        val sort = if (s.vault) prefs.value.vaultSort else prefs.value.sort
+        return withContext(Dispatchers.Default) {
+            val shown = all.sortedFor(sort).searchFor(query, cache).take(60)
+            val marks = cardMatches(shown, query, cache)
+            shown.map { LinkCandidate(it, marks[it.id]) }
+        }.also { if (s.vault && !vaultOpen) vaultSearchCache.clear() }
+    }
+
+    /** What to link each of [names] to. Null for one whose link ([NoteRef]) still works. */
+    suspend fun matchNames(names: List<Pair<String, NoteRef?>>): List<NoteLinks.Match?> {
+        val s = editor ?: return names.map { null }
+        val all = linkable(s)
+        val cache = if (s.vault) vaultSearchCache else publicSearchCache
+        return withContext(Dispatchers.Default) {
+            names.map { (name, ref) ->
+                if (ref != null && NoteLinks.resolve(ref, name, all) != null) null
+                else NoteLinks.match(name, all, cache::get)
+            }
+        }.also { if (s.vault && !vaultOpen) vaultSearchCache.clear() }
+    }
+
+    /**
+     * Opens the note [name] is linked to, at the linked place. [scroll] is where the note with the link is scrolled to,
+     * for Back. [onMissing] is called when the linked note isn't here any more.
+     */
+    fun openLink(ref: NoteRef, name: String, scroll: Int, onMissing: () -> Unit) {
+        val s = editor ?: return
+        if (linking) return
+        linking = true
+        viewModelScope.launch {
+            try {
+                val target = NoteLinks.resolve(ref, name, linkable(s))
+                if (target == null) { onMissing(); return@launch }
+                val next = if (s.vault) EditorSession(true, target, null) else {
+                    val stored = withContext(Dispatchers.IO) { publicStore.get(target.id) } ?: run { onMissing(); return@launch }
+                    if (!stored.note.locked) EditorSession(false, stored.note, null)
+                    else {
+                        val key = unlock(Space.LOCKED_NOTES, "Open locked note", stored.note.title.ifBlank { "Confirm it's you" }) ?: return@launch
+                        val full = try {
+                            withContext(Dispatchers.IO) { decryptLocked(stored, key) }
+                        } catch (e: Exception) { say("This note couldn't be decrypted"); return@launch }
+                        EditorSession(false, full, key)
+                    }
+                }
+                saveJob?.cancel()
+                withContext(NonCancellable) { saveSession(s) }
+                // Left or locked meanwhile, or the note couldn't be saved (already said): stay.
+                if (editor !== s || s.lastSaved?.let { sameContent(s.note, it) } != true) return@launch
+                s.scroll = scroll
+                trail += s
+                next.linkedFrom = ref to name
+                editor = next
+            } finally {
+                linking = false
+            }
         }
     }
+
+    /** Back from a linked note to the note with the link, where it was scrolled to. */
+    private fun backFromLink() {
+        val s = editor ?: return
+        if (linking) return
+        linking = true
+        saveJob?.cancel()
+        viewModelScope.launch {
+            try {
+                finish(s)
+                while (editor === s) {
+                    val prev = trail.removeLastOrNull()
+                    if (prev == null) { // every note on the way back is gone
+                        editor = null
+                        stack.remove(Screen.Editor)
+                        break
+                    }
+                    // Read again: it may have been changed from the linked note.
+                    val note = try {
+                        if (prev.vault) vaultAll.firstOrNull { it.id == prev.note.id && it.deleted == null }
+                        else withContext(Dispatchers.IO) {
+                            publicStore.get(prev.note.id)?.takeIf { it.note.deleted == null }?.let { stored ->
+                                if (stored.note.locked) prev.lockKey?.let { decryptLocked(stored, it) } else stored.note
+                            }
+                        }
+                    } catch (e: Exception) { null }
+                    if (note != null && editor === s) editor = EditorSession(prev.vault, note, prev.lockKey).also { it.scroll = prev.scroll }
+                }
+            } finally {
+                linking = false
+            }
+        }
+    }
+
+    fun tell(text: String) = say(text)
 
     fun toggleEditorLock() {
         val s = editor ?: return
@@ -1173,6 +1305,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = editor ?: return
         saveJob?.cancel()
         editor = null
+        dropTrail()
         stack.remove(Screen.Editor)
         if (s.note.id == 0L) return
         viewModelScope.launch {
@@ -1189,6 +1322,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (s.vault) {
                 val key = vaultKey ?: return@launch
                 editor = null
+                dropTrail()
                 stack.remove(Screen.Editor)
                 withContext(Dispatchers.IO) {
                     moveImages(n.imageIds, app.vaultImages, key, app.publicImages, null)
@@ -1203,6 +1337,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 val key = unlock(Space.PRIVATE, "Move to private notes", "Confirm it's you") ?: return@launch
                 editor = null
+                dropTrail()
                 stack.remove(Screen.Editor)
                 withContext(Dispatchers.IO) {
                     moveImages(n.imageIds, app.publicImages, s.lockKey, app.vaultImages, key)
@@ -1369,7 +1504,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (authInProgress) return
         // Save right away (the app may be closed, and the key may be gone when the timer fires).
         editor?.let { s -> saveJob?.cancel(); viewModelScope.launch { saveSession(s) } }
-        if (!vaultOpen && editor?.note?.locked != true) return
+        if (!vaultOpen && editor?.note?.locked != true && trail.none { it.note.locked }) return
         lockJob?.cancel()
         val seconds = prefs.value.autoLockSeconds.let { if (sharing) maxOf(it, 120) else it }
         lockJob = viewModelScope.launch {
@@ -1393,10 +1528,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (s != null && !s.vault && s.note.locked) {
             saveJob?.cancel()
             editor = null
+            dropTrail()
             stack.remove(Screen.Editor)
             viewModelScope.launch { saveSession(s); s.lockKey = null; refresh() }
             images.evictAll()
         }
+        // Locked notes waiting behind the open one (it was opened from a link in them).
+        trail.filter { it.note.locked }.forEach { it.lockKey = null }
+        trail.removeAll { it.note.locked }
         if (vaultOpen) lockVault()
     }
 }

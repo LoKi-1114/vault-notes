@@ -48,7 +48,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Casino
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -156,7 +159,11 @@ import io.github.yashvanth1114.vaultnotes.data.keptSelection
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.BlockOps
 import io.github.yashvanth1114.vaultnotes.data.ListOps
+import io.github.yashvanth1114.vaultnotes.data.NameLists
 import io.github.yashvanth1114.vaultnotes.data.Note
+import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.NoteRef
+import io.github.yashvanth1114.vaultnotes.data.isMedia
 import io.github.yashvanth1114.vaultnotes.data.Span
 import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
@@ -176,7 +183,8 @@ private const val ZW = '​'
 @Stable
 private class UiBlock(val key: Long, val source: Block, value: TextFieldValue, done: Boolean, spans: List<Span>) {
     val isCheck = source is Block.Check
-    val isImage = source is Block.Image
+    /** A picture or random picker: no text of its own. */
+    val isImage = source.isMedia
     var value by mutableStateOf(value)
     var done by mutableStateOf(done)
     var spans by mutableStateOf(spans)
@@ -192,8 +200,8 @@ private class UiBlock(val key: Long, val source: Block, value: TextFieldValue, d
     val selectionEnd: Int get() = if (isCheck) (value.selection.end - 1).coerceAtLeast(0) else value.selection.end
 
     fun toBlock(): Block = when (source) {
-        is Block.Image -> source
-        is Block.Check -> Block.Check(text, done)
+        is Block.Image, is Block.Wheel -> source
+        is Block.Check -> Block.Check(text, done, SpanOps.clean(spans, text.length))
         is Block.Text -> Block.Text(text, SpanOps.clean(spans, text.length))
     }
 }
@@ -261,9 +269,9 @@ private class EditorState(note: Note) {
                 }
                 is Block.Check -> {
                     val (s, e) = range(b.text)
-                    UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), b.done, emptyList())
+                    UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), b.done, b.links)
                 }
-                is Block.Image -> UiBlock(nextKey++, b, TextFieldValue(), false, emptyList())
+                is Block.Image, is Block.Wheel -> UiBlock(nextKey++, b, TextFieldValue(), false, emptyList())
             }
         }
         if (focus != null) {
@@ -324,13 +332,14 @@ private class EditorState(note: Note) {
     }
 }
 
-private fun spanStyle(style: Style, dark: Boolean): SpanStyle = when (style) {
+private fun spanStyle(style: Style, dark: Boolean, linkColor: Color): SpanStyle = when (style) {
     Style.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
     Style.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
     Style.UNDERLINE -> SpanStyle(textDecoration = TextDecoration.Underline)
     Style.STRIKE -> SpanStyle(textDecoration = TextDecoration.LineThrough)
     Style.HIGHLIGHT -> SpanStyle(background = if (dark) Color(0x80B8860B) else Color(0xFFFFE866))
     Style.BIG -> SpanStyle(fontSize = 1.35.em, fontWeight = FontWeight.SemiBold)
+    Style.LINK -> SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
 }
 
 /** "Find in note" hits to mark in one field ([ranges] in the field's own text), [current] stronger. */
@@ -358,7 +367,7 @@ private class SpanTransformation(
         val len = text.length
         val ranges = spans.mapNotNull {
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
-            if (e > s) AnnotatedString.Range(spanStyle(it.style, dark), s, e) else null
+            if (e > s) AnnotatedString.Range(spanStyle(it.style, dark, linkColor), s, e) else null
         } + linkRanges(text.text, linkColor) + find.styles(len)
         return TransformedText(AnnotatedString(text.text, spanStyles = ranges), OffsetMapping.Identity)
     }
@@ -381,13 +390,21 @@ private fun linkRanges(text: String, color: Color) = Links.find(text).map {
     AnnotatedString.Range(SpanStyle(color = color, textDecoration = TextDecoration.Underline), it.start, it.end)
 }
 
-/** Checklist items: links (and find hits) only. */
-private class LinkTransformation(private val color: Color, private val find: FindMarks = FindMarks.NONE) : VisualTransformation {
-    override fun filter(text: AnnotatedString) =
-        TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + find.styles(text.length)), OffsetMapping.Identity)
+/** Checklist items: links ([names] = names linked to notes) and find hits only. */
+private class LinkTransformation(
+    private val color: Color, private val find: FindMarks = FindMarks.NONE, private val names: List<Span> = emptyList(),
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val len = text.length
+        val linked = names.mapNotNull {
+            val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
+            if (e > s) AnnotatedString.Range(spanStyle(Style.LINK, false, color), s, e) else null
+        }
+        return TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + linked + find.styles(len)), OffsetMapping.Identity)
+    }
 
-    override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find
-    override fun hashCode() = color.hashCode() * 31 + find.hashCode()
+    override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find && other.names == names
+    override fun hashCode() = (color.hashCode() * 31 + find.hashCode()) * 31 + names.hashCode()
 }
 
 /** Bar shown when a link in the note is tapped. */
@@ -421,6 +438,16 @@ private fun LinkBar(link: Links.Link, onOpen: () -> Unit, onCopy: () -> Unit, on
 @Composable
 fun EditorScreen(vm: AppViewModel) {
     val session = vm.editor ?: return
+    // A linked note opens in this same screen: start afresh (scroll, menus, find bar) for every opened note.
+    key(session) { Editor(vm, session) }
+}
+
+/** A name in the list that needs an answer: several notes fit. */
+private class LinkQuestion(val entry: NameLists.Entry)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Editor(vm: AppViewModel, session: EditorSession) {
     val note = session.note
     val state = remember(session) { EditorState(session.note) }
     val ctx = LocalContext.current
@@ -464,6 +491,102 @@ fun EditorScreen(vm: AppViewModel) {
         cameraFile = null
     }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // ---- names linked to other notes
+    var linkMenu by remember { mutableStateOf(false) }
+    var linkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
+    var questions by remember { mutableStateOf<List<LinkQuestion>>(emptyList()) }
+    var questionCount by remember { mutableIntStateOf(0) }
+    var linkedCount by remember { mutableIntStateOf(0) }
+    var notFound by remember { mutableStateOf<List<String>>(emptyList()) }
+    var missing by remember { mutableStateOf<NameLists.Entry?>(null) }
+    var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
+    var wheelAt by remember { mutableStateOf<Long?>(null) } // key of the random picker that is open
+
+    fun setLink(e: NameLists.Entry, ref: NoteRef?) {
+        val b = state.blocks.getOrNull(e.block) ?: return
+        if (e.end > b.text.length || b.text.substring(e.start, e.end) != e.text) return
+        b.spans = if (ref == null) SpanOps.unlink(b.spans, e.start, e.end) else SpanOps.link(b.spans, e.start, e.end, ref)
+    }
+
+    fun openLink(e: NameLists.Entry, ref: NoteRef) = vm.openLink(ref, e.text, scroll.value) { missing = e }
+
+    fun tapLink(b: UiBlock, link: Span) {
+        val end = link.end.coerceAtMost(b.text.length)
+        openLink(NameLists.Entry(state.blocks.indexOf(b), link.start, end, b.text.substring(link.start.coerceAtMost(end), end)), link.ref ?: return)
+    }
+
+    /** What a link made now covers: the selected words, else the link the cursor is in, else the name on its line. */
+    fun linkSpot(): NameLists.Entry? {
+        val b = state.blocks.getOrNull(state.focused)?.takeIf { !it.isImage } ?: return null
+        val from = minOf(b.cursor, b.selectionEnd)
+        val to = maxOf(b.cursor, b.selectionEnd)
+        if (to > from) {
+            val words = b.text.substring(from, to)
+            val t = words.trim()
+            if (t.isEmpty() || '\n' in t) return null
+            val at = from + words.indexOf(t)
+            return NameLists.Entry(state.focused, at, at + t.length, t)
+        }
+        SpanOps.links(b.spans).firstOrNull { from in it.start..it.end }?.let {
+            return NameLists.Entry(state.focused, it.start, it.end, b.text.substring(it.start, it.end))
+        }
+        return NameLists.nameAt(state.model(), state.focused, from)
+    }
+
+    /** The list the cursor is in; without a cursor every list in the note. */
+    fun listSpot(): List<NameLists.Entry> {
+        val b = state.blocks.getOrNull(state.focused)?.takeIf { !it.isImage } ?: return NameLists.all(state.model()).flatten()
+        return NameLists.at(state.model(), state.focused, b.cursor)
+    }
+
+    fun linkSummary() {
+        val missed = if (notFound.isEmpty()) "" else "No note found for ${notFound.take(3).joinToString(", ")}" +
+            if (notFound.size > 3) " and ${notFound.size - 3} more" else ""
+        val linked = when (linkedCount) { 0 -> ""; 1 -> "1 name linked"; else -> "$linkedCount names linked" }
+        vm.tell(listOf(linked, missed).filter { it.isNotEmpty() }.joinToString(". ").ifEmpty { "Nothing new to link" })
+    }
+
+    fun linkList(list: List<NameLists.Entry>) {
+        scope.launch {
+            val refs = list.map { e -> SpanOps.links(state.blocks[e.block].spans).firstOrNull { it.start < e.end && it.end > e.start }?.ref }
+            var entries = list
+            var found = vm.matchNames(list.mapIndexed { i, e -> e.text to refs[i] })
+            // "Virat Kohli - batsman": nothing by that name, so try the part before the remark.
+            val shorter = list.indices.filter { found[it] == NoteLinks.Match.None && NameLists.shortName(list[it].text) != null }
+            if (shorter.isNotEmpty()) {
+                entries = list.mapIndexed { i, e ->
+                    if (i !in shorter) e else NameLists.shortName(e.text)!!.let { e.copy(end = e.start + it.length, text = it) }
+                }
+                val again = vm.matchNames(shorter.map { entries[it].text to null })
+                found = found.toMutableList().also { f -> shorter.forEachIndexed { k, i -> f[i] = again[k] } }
+            }
+            linkedCount = 0
+            entries.forEachIndexed { i, e -> (found[i] as? NoteLinks.Match.One)?.let { setLink(e, it.ref); linkedCount++ } }
+            notFound = entries.filterIndexed { i, _ -> found[i] == NoteLinks.Match.None }.map { it.text }
+            questions = entries.filterIndexed { i, _ -> found[i] == NoteLinks.Match.Ask }.map { LinkQuestion(it) }
+            questionCount = questions.size
+            if (linkedCount > 0) push(true)
+            if (questions.isEmpty()) linkSummary()
+        }
+    }
+
+    fun answer(ref: NoteRef?) {
+        val q = questions.firstOrNull() ?: return
+        if (ref != null) { setLink(q.entry, ref); linkedCount++; push(true) }
+        questions = questions.drop(1)
+        if (questions.isEmpty()) linkSummary()
+    }
+
+    fun addWheel() {
+        val b = state.blocks.getOrNull(state.focused)
+        val edit = BlockOps.insertWheel(state.model(), state.focused.takeIf { b != null }, b?.cursor ?: 0)
+        state.load(edit.blocks, null, 0)
+        state.focused = -1
+        push(true)
+        wheelAt = state.blocks.getOrNull(edit.focus - 1)?.takeIf { it.source is Block.Wheel }?.key
+            ?: state.blocks.lastOrNull { it.source is Block.Wheel }?.key
+    }
 
     // New notes open with the keyboard in the title (Enter there moves on to the body).
     LaunchedEffect(session) {
@@ -540,6 +663,7 @@ fun EditorScreen(vm: AppViewModel) {
     val hitCurrentBg = scheme.tertiary
     val hitCurrentFg = scheme.onTertiary
     fun marksFor(block: Int): FindMarks {
+        flash?.let { if (!finding) return if (it.block == block) FindMarks(listOf(it.range), it.range, hitBg, hitCurrentBg, hitCurrentFg) else FindMarks.NONE }
         if (!finding || hits.isEmpty()) return FindMarks.NONE
         val mine = hits.filter { it.block == block }
         if (mine.isEmpty()) return FindMarks.NONE
@@ -601,6 +725,32 @@ fun EditorScreen(vm: AppViewModel) {
         for (i in 0 until 60) { // wait (up to ~1 s) for the note to be laid out
             withFrameNanos { }
             if (showHit(h, animate = false)) break
+        }
+    }
+
+    // Opened by a linked name: go to the place it leads to and mark it for a moment.
+    LaunchedEffect(session) {
+        val (ref, name) = session.linkedFrom ?: return@LaunchedEffect
+        session.linkedFrom = null
+        val h = NoteLinks.locate(ref, name, state.title.text, state.model()) ?: return@LaunchedEffect
+        flash = h
+        for (i in 0 until 60) {
+            withFrameNanos { }
+            if (showHit(h, animate = false)) break
+        }
+        delay(2000)
+        flash = null
+    }
+    // Back from a linked note: scroll to where this note was left.
+    LaunchedEffect(session) {
+        val to = session.scroll?.takeIf { it > 0 } ?: return@LaunchedEffect
+        session.scroll = null
+        for (i in 0 until 60) { // until the note is laid out and long enough
+            withFrameNanos { }
+            if (viewport > 0 && scroll.maxValue != Int.MAX_VALUE) {
+                scroll.scrollTo(to)
+                if (scroll.value >= to) break
+            }
         }
     }
 
@@ -758,7 +908,7 @@ fun EditorScreen(vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { toggleChecklist(state); push(true) }) { Icon(Icons.Outlined.Checklist, "Checklist") }
                     Box {
-                        IconButton(onClick = { imageMenu = true }) { Icon(Icons.Outlined.AddPhotoAlternate, "Add picture") }
+                        IconButton(onClick = { imageMenu = true }) { Icon(Icons.Outlined.AddCircleOutline, "Add picture or random picker") }
                         DropdownMenu(imageMenu, { imageMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("Choose a picture") },
@@ -785,19 +935,61 @@ fun EditorScreen(vm: AppViewModel) {
                                 leadingIcon = { Icon(Icons.Outlined.Brush, null) },
                                 onClick = { imageMenu = false; drawing = null to null },
                             )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Random picker") },
+                                leadingIcon = { Icon(Icons.Outlined.Casino, null) },
+                                onClick = { imageMenu = false; addWheel() },
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { linkMenu = true }) { Icon(Icons.Outlined.Link, "Link to notes") }
+                        DropdownMenu(linkMenu, { linkMenu = false }) {
+                            val spot = linkSpot()
+                            val list = listSpot()
+                            val linked = spot != null && state.blocks[spot.block].let { b -> SpanOps.links(b.spans).any { it.start < spot.end && it.end > spot.start } }
+                            DropdownMenuItem(
+                                text = {
+                                    if (spot == null) Text("Tap or select a name first")
+                                    else Text(if (linked) "Change link of “${spot.text}”" else "Link “${spot.text}” to a note", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.Link, null) },
+                                enabled = spot != null,
+                                onClick = { linkMenu = false; linkFor = spot },
+                            )
+                            if (linked) DropdownMenuItem(
+                                text = { Text("Remove link") },
+                                leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
+                                onClick = { linkMenu = false; setLink(spot!!, null); push(true) },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            list.isEmpty() -> "No list here to link"
+                                            focusedBlock == null -> "Link all names in this note (${list.size})"
+                                            else -> "Link all names in this list (${list.size})"
+                                        },
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.PlaylistAddCheck, null) },
+                                enabled = list.isNotEmpty(),
+                                onClick = { linkMenu = false; linkList(list) },
+                            )
                         }
                     }
                     IconToggleButton(checked = formatBar, onCheckedChange = { formatBar = it }) {
                         Icon(Icons.Outlined.TextFormat, "Text format", tint = if (formatBar) scheme.primary else scheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { colorSheet = true }) { Icon(Icons.Outlined.Palette, "Colour") }
-                    Spacer(Modifier.weight(1f))
                     val count = note.plainText.length + note.title.length
                     Text(
                         (if (note.id == 0L) "New" else friendlyDate(ctx, note.updated)) + " · $count",
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(end = 12.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
                     )
                 }
             }
@@ -828,7 +1020,7 @@ fun EditorScreen(vm: AppViewModel) {
                         if (changed) push() else state.noteCaret()
                     },
                     textStyle = MaterialTheme.typography.headlineSmall.copy(color = textColor, fontWeight = FontWeight.SemiBold),
-                    visualTransformation = if (finding) FindTransformation(marksFor(FindInNote.TITLE)) else VisualTransformation.None,
+                    visualTransformation = if (finding || flash != null) FindTransformation(marksFor(FindInNote.TITLE)) else VisualTransformation.None,
                     cursorBrush = SolidColor(scheme.primary),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
@@ -872,11 +1064,17 @@ fun EditorScreen(vm: AppViewModel) {
             state.blocks.forEachIndexed { index, b ->
                 key(b.key) {
                     when {
-                        b.isImage -> ImageBlockView(vm, b.source as Block.Image) { viewing = index }
-                        b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index)) { s -> push(s) }
+                        b.source is Block.Image -> ImageBlockView(vm, b.source) { viewing = index }
+                        b.source is Block.Wheel -> {
+                            val count by remember(b, index) {
+                                derivedStateOf { b.source.items?.size ?: NameLists.near(state.model(), index).size }
+                            }
+                            WheelCard(count, b.source.items != null) { wheelAt = b.key }
+                        }
+                        b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index), { l -> tapLink(b, l) }) { s -> push(s) }
                         else -> TextBlock(
                             state, index, b, bodyStyle, dark,
-                            showHint = state.blocks.size == 1, find = marksFor(index), push = { s -> push(s) },
+                            showHint = state.blocks.size == 1, find = marksFor(index), onLink = { l -> tapLink(b, l) }, push = { s -> push(s) },
                         )
                     }
                 }
@@ -902,6 +1100,58 @@ fun EditorScreen(vm: AppViewModel) {
         VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd))
         }
     }
+    }
+
+    linkFor?.let { e ->
+        LinkDialog(vm, e.text, onPick = { ref -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
+    }
+    questions.firstOrNull()?.let { q ->
+        LinkDialog(
+            vm, q.entry.text, progress = "Several notes fit · ${questionCount - questions.size + 1} of $questionCount",
+            onPick = { answer(it) }, onSkip = { answer(null) }, onDismiss = { questions = emptyList(); linkSummary() },
+        )
+    }
+    missing?.let { e ->
+        MissingLinkDialog(
+            e.text,
+            onRelink = { missing = null; linkFor = e },
+            onUnlink = { missing = null; setLink(e, null); push(true) },
+            onDismiss = { missing = null },
+        )
+    }
+    wheelAt?.let { k ->
+        val index = state.blocks.indexOfFirst { it.key == k }
+        val wheel = state.blocks.getOrNull(index)?.source as? Block.Wheel
+        if (wheel == null) wheelAt = null
+        else {
+            val list = NameLists.near(state.model(), index)
+            fun change(items: List<String>?) {
+                val blocks = state.model().toMutableList().also { it[index] = Block.Wheel(items) }
+                state.load(blocks, null, 0)
+                state.focused = -1
+                push(true)
+                wheelAt = state.blocks[index].key
+            }
+            WheelDialog(
+                entries = wheel.items?.map { WheelEntry(it) } ?: list.map { e ->
+                    WheelEntry(e.text, SpanOps.links(state.blocks[e.block].spans).firstOrNull { it.start < e.end && it.end > e.start }?.ref)
+                },
+                own = wheel.items != null,
+                listSize = list.size,
+                onItems = { change(it) },
+                onOpen = { w ->
+                    wheelAt = null
+                    list.firstOrNull { it.text == w.text }?.let { e -> w.ref?.let { openLink(e, it) } }
+                },
+                onRemove = {
+                    wheelAt = null
+                    state.load(BlockOps.removeItem(state.model(), index).blocks, null, 0)
+                    state.focused = -1
+                    push(true)
+                },
+                onDismiss = { wheelAt = null },
+            )
+        }
     }
 
     if (colorSheet) ColorSheet(note.color, onPick = { c -> vm.editDraft { it.copy(color = c) }; colorSheet = false }, onDismiss = { colorSheet = false })
@@ -1006,7 +1256,7 @@ private fun ImageBlockView(vm: AppViewModel, img: Block.Image, onClick: () -> Un
 @Composable
 private fun TextBlock(
     state: EditorState, index: Int, b: UiBlock, style: TextStyle, dark: Boolean, showHint: Boolean,
-    find: FindMarks, push: (Boolean) -> Unit,
+    find: FindMarks, onLink: (Span) -> Unit, push: (Boolean) -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         if (showHint && b.value.text.isEmpty()) {
@@ -1033,7 +1283,7 @@ private fun TextBlock(
                         state.noteCaret()
                     }
                 }
-                .tapPlacesCursor(state, b),
+                .tapPlacesCursor(state, b, onLink),
         )
     }
 }
@@ -1157,7 +1407,7 @@ private class ClipWatcher(private val cm: android.content.ClipboardManager, priv
 }
 
 @Composable
-private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyle, find: FindMarks, push: (Boolean) -> Unit) {
+private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyle, find: FindMarks, onLink: (Span) -> Unit, push: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
@@ -1179,7 +1429,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
             onTextLayout = { b.layout = it },
-            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1)), // after the ZW marker
+            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1), SpanOps.shift(b.spans, 1)), // after the ZW marker
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -1196,7 +1446,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                         state.noteCaret()
                     }
                 }
-                .tapPlacesCursor(state, b),
+                .tapPlacesCursor(state, b, onLink),
         )
         IconButton(
             onClick = { state.apply(BlockOps.removeItem(state.model(), index)); push(true) },
@@ -1227,9 +1477,24 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     // Keep the cursor after the invisible marker.
     val sel = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1))
     state.link = if (v.text == old.text && sel.collapsed) Links.at(text, sel.start - 1) else null
+    if (v.text != old.text && b.spans.isNotEmpty()) b.spans = SpanOps.adjust(b.spans, old.text.removePrefix(ZW.toString()), text, emptySet())
     b.value = v.copy(selection = sel)
     if (v.text == old.text && sel != old.selection) state.noteCaret()
     return if (v.text != old.text) false else null
+}
+
+/** The linked name drawn at [pos] (with [slack] pixels around it), if any. */
+private fun UiBlock.linkUnder(pos: Offset, slack: Float): Span? {
+    if (spans.none { it.style == Style.LINK }) return null
+    val layout = layout ?: return null
+    val shift = if (isCheck) 1 else 0
+    val at = layout.getOffsetForPosition(pos)
+    for (i in intArrayOf(at, at - 1)) {
+        if (i < shift || i >= layout.layoutInput.text.length) continue
+        val span = spans.firstOrNull { it.style == Style.LINK && i - shift >= it.start && i - shift < it.end } ?: continue
+        if (layout.getBoundingBox(i).inflate(slack).contains(pos)) return span
+    }
+    return null
 }
 
 /**
@@ -1237,11 +1502,14 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
  * focus. Left to itself the field first scrolls the screen to its old cursor (often the end of a long note) and only
  * then moves the cursor to the tap, so the note jumped to the bottom. Fields that have focus handle taps themselves;
  * drags (scrolling) and long presses (selecting) are left alone.
+ *
+ * A tap on a name linked to a note opens that note ([onLink]) instead, with or without the keyboard.
  */
-private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock): Modifier = pointerInput(b) {
+private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock, onLink: (Span) -> Unit): Modifier = pointerInput(b) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        if (b.hasFocus) return@awaitEachGesture
+        val link = b.linkUnder(down.position, viewConfiguration.touchSlop)
+        if (b.hasFocus && link == null) return@awaitEachGesture
         var up: PointerInputChange? = null
         withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             while (true) {
@@ -1256,6 +1524,11 @@ private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock): Modifier =
             }
         }
         val tap = up ?: return@awaitEachGesture
+        if (link != null) {
+            tap.consume()
+            onLink(link)
+            return@awaitEachGesture
+        }
         val layout = b.layout ?: return@awaitEachGesture
         tap.consume()
         val min = if (b.isCheck) 1 else 0

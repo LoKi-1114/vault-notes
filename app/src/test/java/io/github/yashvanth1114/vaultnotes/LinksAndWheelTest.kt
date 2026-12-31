@@ -1,0 +1,197 @@
+package io.github.yashvanth1114.vaultnotes
+
+import io.github.yashvanth1114.vaultnotes.data.Block
+import io.github.yashvanth1114.vaultnotes.data.BlockOps
+import io.github.yashvanth1114.vaultnotes.data.NameLists
+import io.github.yashvanth1114.vaultnotes.data.Note
+import io.github.yashvanth1114.vaultnotes.data.NoteCodec
+import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.NoteRef
+import io.github.yashvanth1114.vaultnotes.data.Span
+import io.github.yashvanth1114.vaultnotes.data.SpanOps
+import io.github.yashvanth1114.vaultnotes.data.Style
+import io.github.yashvanth1114.vaultnotes.data.WheelMath
+import io.github.yashvanth1114.vaultnotes.share.TextFormats
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LinksAndWheelTest {
+    private val cricket = listOf(
+        "Virat Kohli", "Rashid Khan", "Joe Root", "Pat Cummins", "Jasprit Bumrah", "Kane Williamson", "Ben Stokes",
+        "Babar Azam", "Muthiah Muralidaran", "AB de Villiers", "Sikandar Raza", "Shubman Gill", "Mitchell Starc",
+        "Ravichandran Ashwin", "Jacques Kallis", "Rahmanullah Gurbaz", "Trent Boult", "Harmanpreet Kaur",
+        "Richard Hadlee", "Yashasvi Jaiswal",
+    )
+    private val football = listOf("Lionel Messi", "Kylian Mbappé", "Pelé", "Luka Modrić")
+    private fun numbered(l: List<String>) = l.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
+    private val sports = "Cricket:\nV=\n\n${numbered(cricket)}\n\n____________\nFootball:\n${numbered(football)}\n___\nHockey:\n\n1. Dhyan Chand\n2. Rani Rampal"
+    private val ref = NoteRef(7, 1000, 55, 2)
+
+    private fun note(id: Long, title: String, text: String = "", created: Long = id * 1000) =
+        Note(id = id, title = title, blocks = listOf(Block.Text(text)), created = created, updated = created)
+
+    // ---- lists
+
+    @Test fun findsTheThreeListsOfTheSportsNote() {
+        val all = NameLists.all(listOf(Block.Text(sports)))
+        assertEquals(listOf(cricket, football, listOf("Dhyan Chand", "Rani Rampal")), all.map { l -> l.map { it.text } })
+        all.flatten().forEach { assertEquals(it.text, sports.substring(it.start, it.end)) }
+    }
+
+    @Test fun listAtTheCursorOrUnderItsHeading() {
+        val b = listOf(Block.Text(sports))
+        assertEquals(cricket, NameLists.at(b, 0, sports.indexOf("Root")).map { it.text })
+        assertEquals(cricket, NameLists.at(b, 0, 0).map { it.text })
+        assertEquals(football, NameLists.at(b, 0, sports.indexOf("Football")).map { it.text })
+        assertEquals(emptyList<String>(), NameLists.at(listOf(Block.Text("just words")), 0, 3).map { it.text })
+    }
+
+    @Test fun otherKindsOfListLines() {
+        fun names(s: String) = NameLists.all(listOf(Block.Text(s))).map { l -> l.map { it.text } }
+        assertEquals(listOf(listOf("A b", "C")), names("• A b\n- C \n21. "))
+        assertEquals(listOf(listOf("Virat", "2pac")), names("1.Virat\n2) 2pac"))
+        assertEquals(emptyList<List<String>>(), names("3.5 overs\nplain"))
+        assertEquals(listOf(listOf("a", "b"), listOf("c")), names("1. a\n2. b\n\n1. c")) // numbering starts again
+        assertEquals(listOf(listOf("a", "b")), names("1. a\n\n2. b"))
+    }
+
+    @Test fun checklistItemsAreAList() {
+        val b = listOf(Block.Text("Films:"), Block.Check("Up"), Block.Check(" Heat ", true), Block.Text(""))
+        val l = NameLists.at(b, 0, 2)
+        assertEquals(listOf("Up", "Heat"), l.map { it.text })
+        assertEquals(NameLists.Entry(2, 1, 5, "Heat"), l[1])
+    }
+
+    @Test fun nameOnTheLineAndRemarks() {
+        val b = listOf(Block.Text("Cricket:\n1. Joe Root"))
+        assertEquals("Joe Root", NameLists.nameAt(b, 0, 10)!!.text)
+        assertEquals("Cricket:", NameLists.nameAt(b, 0, 0)!!.text)
+        assertNull(NameLists.nameAt(listOf(Block.Text("a\n\nb")), 0, 2))
+        assertEquals("Virat Kohli", NameLists.shortName("Virat Kohli - batsman"))
+        assertEquals("Marta", NameLists.shortName("Marta (Brazil)"))
+        assertNull(NameLists.shortName("Son Heung-min"))
+    }
+
+    // ---- wheel
+
+    @Test fun wheelGoesAfterTheListAndHasItsTwentyNames() {
+        for (cursor in listOf(0, sports.indexOf("Root"), sports.indexOf("Jaiswal"))) {
+            val e = BlockOps.insertWheel(listOf(Block.Text(sports)), 0, cursor)
+            assertEquals(3, e.blocks.size)
+            assertEquals(Block.Wheel(null), e.blocks[1])
+            assertTrue((e.blocks[0] as Block.Text).text.endsWith("Yashasvi Jaiswal"))
+            assertEquals(cricket, NameLists.near(e.blocks, 1).map { it.text })
+        }
+    }
+
+    @Test fun wheelFollowsTheListWhenItChanges() {
+        val b = listOf(Block.Text("1. a\n2. b"), Block.Wheel(), Block.Text(""))
+        val more = listOf(Block.Text("1. a\n2. b\n3. c"), Block.Wheel(), Block.Text(""))
+        assertEquals(2, NameLists.near(b, 1).size)
+        assertEquals(3, NameLists.near(more, 1).size)
+    }
+
+    @Test fun twoWheelsEachWithItsOwnList() {
+        val one = BlockOps.insertWheel(listOf(Block.Text(sports)), 0, 0).blocks
+        val two = BlockOps.insertWheel(one, 2, (one[2] as Block.Text).text.indexOf("Football")).blocks
+        val at = two.indices.filter { two[it] is Block.Wheel }
+        assertEquals(listOf(cricket, football), at.map { i -> NameLists.near(two, i).map { it.text } })
+    }
+
+    @Test fun wheelInAChecklistAndWithoutAList() {
+        val c = BlockOps.insertWheel(listOf(Block.Check("x"), Block.Check("y")), 0, 0).blocks
+        assertTrue(c[2] is Block.Wheel)
+        val own = BlockOps.insertWheel(listOf(Block.Text("Dinner:\nPizza\nDosa")), 0, 18).blocks.first { it is Block.Wheel }
+        assertEquals(Block.Wheel(listOf("Pizza", "Dosa")), own)
+        assertEquals(Block.Wheel(emptyList()), BlockOps.insertWheel(listOf(Block.Text("")), null, 0).blocks.first { it is Block.Wheel })
+    }
+
+    @Test fun wheelStopsOnTheDrawnName() {
+        for (n in listOf(2, 3, 20, 57)) for (i in 0 until n) for (o in listOf(-.4f, 0f, .4f)) for (from in listOf(0f, 211f)) {
+            val a = WheelMath.stopAngle(from, i, n, 5, o)
+            assertTrue(a >= from + 5 * 360f && a <= from + 6 * 360f + 1f)
+            assertEquals(i, WheelMath.sliceAt(a, n))
+            assertEquals(i, WheelMath.sliceAt(a % 360f, n))
+        }
+    }
+
+    // ---- links
+
+    @Test fun autoLinkTakesTheOnlyNoteAndAsksForDuplicates() {
+        val list = listOf(note(1, "Virat Kohli"), note(2, "Best captains", "Virat Kohli, Pelé"), note(3, "Joe Root"), note(4, "joe  root"), note(5, "Players", "Intro\nPele\nborn 1940. Pelé scored a lot"))
+        assertEquals(NoteLinks.Match.One(NoteRef(1, 1000, null, NoteRef.TOP)), NoteLinks.match("Virat Kohli", list))
+        assertEquals(NoteLinks.Match.Ask, NoteLinks.match("Joe Root", list))
+        assertEquals(NoteLinks.Match.Ask, NoteLinks.match("Pelé", list))
+        assertEquals(NoteLinks.Match.None, NoteLinks.match("Rodri", list))
+        assertEquals(NoteLinks.Match.None, NoteLinks.match("Virat Kohly", list)) // no guessing at typos
+        // One note, several places: the heading wins.
+        val m = NoteLinks.match("Pelé", list.filter { it.id == 5L }) as NoteLinks.Match.One
+        val at = NoteLinks.locate(m.ref, "Pelé", "Players", list[4].blocks)!!
+        assertEquals(6, at.range.first)
+    }
+
+    @Test fun shortNamesDontMatchInsideOtherWords() {
+        assertEquals(NoteLinks.Match.None, NoteLinks.match("Rodri", listOf(note(1, "Rodrigo"))))
+    }
+
+    @Test fun linkFindsItsPlaceAfterTheNoteChanged() {
+        val text = "Kohli early life\nfiller\nKohli records"
+        val n = note(5, "Players", text)
+        val r = NoteLinks.refTo(n, NoteLinks.places("Kohli", n.blocks), 1)
+        fun at(t: String) = NoteLinks.locate(r, "Kohli", "Players", listOf(Block.Text(t)))?.range?.first
+        assertEquals(text.indexOf("Kohli records"), at(text))
+        val moved = "new top\n$text"
+        assertEquals(moved.indexOf("Kohli records"), at(moved))
+        assertEquals(24, at("Kohli early life\nfiller\nKohli's many records")) // line edited: its second mention
+        assertNull(NoteLinks.locate(NoteRef(5, 1, null, NoteRef.TOP), "Kohli", "Players", n.blocks))
+    }
+
+    @Test fun linkSurvivesANewIdButNotADeletedNote() {
+        val r = NoteRef(3, 3000)
+        assertEquals(9L, NoteLinks.resolve(r, "Joe Root", listOf(note(3, "Other", created = 5), note(9, "Joe Root", created = 3000)))!!.id)
+        assertEquals(9L, NoteLinks.resolve(r, "Joe Root", listOf(note(8, "Pelé", created = 3000), note(9, "Joe Root", created = 3000)))!!.id)
+        assertNull(NoteLinks.resolve(r, "Joe Root", listOf(note(3, "Joe Root", created = 5))))
+    }
+
+    @Test fun linksAndWheelsAreSaved() {
+        val blocks = listOf(
+            Block.Text("1. Joe Root", listOf(Span(3, 11, Style.BOLD), Span(3, 11, Style.LINK, ref))),
+            Block.Wheel(), Block.Wheel(listOf("a", "b")),
+            Block.Check("Pelé", true, listOf(Span(0, 4, Style.LINK, NoteRef(1, 2, null, NoteRef.TOP)))),
+        )
+        assertEquals(blocks, NoteCodec.blocksFromJson(NoteCodec.blocksToJson(blocks)))
+        val n = Note(title = "t", blocks = blocks)
+        assertEquals(blocks, NoteCodec.noteFromJson(NoteCodec.noteToJson(n)).blocks)
+    }
+
+    @Test fun linkStaysOnItsNameWhileTyping() {
+        val old = "1. Joe Root"
+        val s = SpanOps.link(emptyList(), 3, 11, ref)
+        assertEquals(listOf(Span(5, 13, Style.LINK, ref)), SpanOps.adjust(s, old, "x\n$old", emptySet()))
+        assertEquals(s, SpanOps.adjust(s, old, "$old!", SpanOps.stylesAt(s, 11))) // typing after a link isn't linked
+        val two = SpanOps.link(s, 0, 2, ref.copy(id = 8))
+        assertEquals(2, two.size)
+        assertEquals(1, SpanOps.link(two, 0, 11, ref.copy(id = 9)).size)
+        assertEquals(emptyList<Span>(), SpanOps.unlink(two, 0, 11))
+    }
+
+    @Test fun linkMovesBetweenTextAndChecklist() {
+        val t = Block.Text("a\nJoe Root", SpanOps.link(emptyList(), 2, 10, ref))
+        val c = BlockOps.lineToCheck(listOf(t), 0, 5).blocks
+        assertEquals(Block.Check("Joe Root", links = listOf(Span(0, 8, Style.LINK, ref))), c[1])
+        assertEquals(t, BlockOps.checkToText(c, 1).blocks.single())
+        val split = BlockOps.checkTextChanged(c, 1, "Joe Root\n", 9).blocks
+        assertEquals(1, (split[1] as Block.Check).links.size)
+        assertEquals(0, (split[2] as Block.Check).links.size)
+    }
+
+    @Test fun sharingLeavesOutLinksAndListWheels() {
+        val n = Note(title = "T", blocks = listOf(Block.Text("Joe", listOf(Span(0, 3, Style.LINK, ref))), Block.Wheel(), Block.Wheel(listOf("a", "b"))))
+        assertEquals("T\n\nJoe\nRandom picker: a, b", TextFormats.plain(n))
+        assertTrue("<p>Joe</p>" in TextFormats.html(n, "#fff"))
+        assertNotNull(TextFormats.markdown(n))
+    }
+}

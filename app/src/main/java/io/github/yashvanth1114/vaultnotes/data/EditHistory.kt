@@ -99,7 +99,7 @@ class EditHistory<S>(
 private fun Block.editableText(): String? = when (this) {
     is Block.Text -> text
     is Block.Check -> text
-    is Block.Image -> null
+    is Block.Image, is Block.Wheel -> null
 }
 
 /**

@@ -227,7 +227,7 @@ object TextImport {
             if (c == '\r') { if (i + 1 >= raw.length || raw[i + 1] != '\n') sb.append('\n') } else sb.append(c)
         }
         map[raw.length] = sb.length
-        val out = spans.map { Span(map[it.start.coerceIn(0, raw.length)], map[it.end.coerceIn(0, raw.length)], it.style) }
+        val out = spans.map { it.copy(start = map[it.start.coerceIn(0, raw.length)], end = map[it.end.coerceIn(0, raw.length)]) }
         return sb.toString() to SpanOps.clean(out, sb.length)
     }
 

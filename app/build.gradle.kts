@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -12,8 +14,20 @@ android {
         // 30+: Keystore keys that open with fingerprint OR screen-lock PIN (setUserAuthenticationParameters).
         minSdk = 30
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.2.9"
+        versionCode = 12
+        versionName = "0.3.0"
+    }
+
+    // Every APK must be signed with the same key or it won't install over the app on the phone. local.properties
+    // (not in git) says where that key is; without the line Android's usual debug key is used.
+    val keystorePath = rootProject.file("local.properties").takeIf { it.exists() }?.let { f ->
+        Properties().apply { f.inputStream().use { load(it) } }.getProperty("vaultnotes.keystore")
+    }
+    if (keystorePath != null) signingConfigs.getByName("debug") {
+        storeFile = file(keystorePath)
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
     }
 
     buildTypes {

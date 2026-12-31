@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.yashvanth1114.vaultnotes.data.Block
+import io.github.yashvanth1114.vaultnotes.data.isMedia
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteColors
 import io.github.yashvanth1114.vaultnotes.share.ShareFormat
@@ -242,7 +243,7 @@ private const val PREVIEW_CHARS = 1500
 private fun NotePreview(note: Note) {
     val scheme = MaterialTheme.colorScheme
     val blocks = note.blocks.filter { it.textNotBlank() }
-    if (blocks.isEmpty() && note.title.isBlank() && note.blocks.none { it is Block.Image }) {
+    if (blocks.isEmpty() && note.title.isBlank() && note.blocks.none { it.isMedia }) {
         Text("Empty note", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         return
     }
@@ -265,6 +266,10 @@ private fun NotePreview(note: Note) {
                 lines += minOf(take, shown.count { it == '\n' } + 1)
             }
             is Block.Image -> Unit
+            is Block.Wheel -> {
+                Text("Random picker", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                lines++
+            }
             is Block.Check -> {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 1.dp)) {
                     Icon(
@@ -298,6 +303,7 @@ private fun Block.textNotBlank() = when (this) {
     is Block.Text -> text.isNotBlank()
     is Block.Check -> true
     is Block.Image -> false
+    is Block.Wheel -> true
 }
 
 // ------------------------------------------------------------------ colour picker

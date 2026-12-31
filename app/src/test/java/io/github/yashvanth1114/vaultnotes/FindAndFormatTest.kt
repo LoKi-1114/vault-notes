@@ -98,7 +98,7 @@ class LooseAlignTest {
 
 class BackupKeepsFormattingTest {
     @Test fun everyStyleAndAttributeSurvives() {
-        val allStyles = Style.entries.mapIndexed { i, s -> Span(i * 2, i * 2 + 2, s) }
+        val allStyles = Style.entries.mapIndexed { i, s -> Span(i * 2, i * 2 + 2, s, if (s == Style.LINK) io.github.yashvanth1114.vaultnotes.data.NoteRef(4, 11, 99, 1) else null) }
         val text = "aabbccddeeff and the rest"
         val normal = Note(
             title = "Formatted", color = 3, pinned = true, folder = "Work", reminder = 1_900_000_000_000, created = 11, updated = 12,

@@ -305,6 +305,21 @@ changed on top of it:
   136 JVM tests pass. APK `Downloads/VaultNotes-0.2.9.apk`, cert c32f00fc…596d. Pushed + GitHub release v0.2.9 with the APK (checksum verified).
   Emulator cleaned (Gboard back, PIN cleared, app uninstalled, test files deleted, killed).
 
+## Session 13 (2026-12-31) — version 0.3.0 (code 12): links between notes, random picker, scroll kept after a search
+- **Links**: `Span(style = LINK, ref = NoteRef)`; `NoteRef` = id + created (+ line hash / nth mention or TOP), numbers only,
+  so an unprotected note never holds words of a protected one. Also in `Block.Check.links`. Resolved by id+created, else
+  created (survives restore / moving). `data/NoteLinks.kt` match (exact title > in title > in text; duplicates = Ask; no
+  typo guesses), places, locate. `data/NameLists.kt` finds the "1. " / "• " / checklist lists. UI: link button in the editor
+  toolbar, `ui/LinkDialogs.kt`; tap = `tapPlacesCursor` → `vm.openLink`; Back = `vm.trail` (keeps scroll). Links only work
+  inside one space (normal or private). Copy/paste keeps them (Annotation span); exports drop them.
+- **Random picker**: `Block.Wheel(items)`, null = follows the nearest list above, live. `ui/WheelDialog.kt`, `data/WheelMath.kt`.
+  In the editor's + menu (was the picture button). `Block.isMedia` = picture or wheel (no text).
+- **Search scroll**: `ListPosition.searchGrid` for results, `grid` for the whole list; Back clears the search first.
+- **Signing**: `local.properties` needs `vaultnotes.keystore=D\:\\Claude Projects\\Vault Notes\\debug.keystore`; the key in
+  `~/.android` now belongs to other apps, leave it alone. Clone lives in `D:\Claude Projects\Vault Notes\vault-notes`.
+- 154 JVM tests pass; emulator-tested (auto + manual links, duplicates, deleted target, locked target with PIN, wheel, search
+  scroll, update install). NOT tested: links inside private notes on a device. Not pushed: the user is trying it first.
+
 ## Pick up here
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.
     APK also on GitHub release v0.2.9.

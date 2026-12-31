@@ -1,0 +1,160 @@
+package io.github.yashvanth1114.vaultnotes.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.yashvanth1114.vaultnotes.data.Note
+import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.NoteRef
+import kotlinx.coroutines.delay
+
+/**
+ * Chooses the note [name] links to (with the notes search, starting with the name), then the place in it when the name
+ * is there more than once. [progress] ("2 of 5") and [onSkip] are for linking a whole list, one name after the other.
+ */
+@Composable
+fun LinkDialog(
+    vm: AppViewModel, name: String, progress: String? = null,
+    onPick: (NoteRef) -> Unit, onSkip: (() -> Unit)? = null, onDismiss: () -> Unit,
+) {
+    var query by remember(name) { mutableStateOf(name) }
+    var found by remember(name) { mutableStateOf<List<LinkCandidate>?>(null) }
+    var chosen by remember(name) { mutableStateOf<Pair<Note, List<NoteLinks.Place>>?>(null) }
+    LaunchedEffect(name, query) {
+        if (found != null) delay(150)
+        found = vm.linkCandidates(query)
+    }
+
+    fun pick(note: Note) {
+        val places = if (note.locked) emptyList() else NoteLinks.places(name, note.blocks)
+        when {
+            NoteLinks.sameName(name, note.title) -> onPick(NoteLinks.refToTop(note))
+            places.isEmpty() -> onPick(NoteLinks.refTo(note))
+            places.size == 1 && NoteLinks.match(name, listOf(note.copy(blocks = emptyList()))) == NoteLinks.Match.None ->
+                onPick(NoteLinks.refTo(note, places, 0))
+            else -> chosen = note to places
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(if (chosen == null) "Link “$name” to" else "Where in the note?", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (progress != null) Text(progress, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        text = {
+            val c = chosen
+            if (c != null) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                item { ChoiceRow("Top of the note", titleOf(c.first)) { onPick(NoteLinks.refToTop(c.first)) } }
+                itemsIndexed(c.second) { i, p ->
+                    HorizontalDivider()
+                    ChoiceRow(p.line, null) { onPick(NoteLinks.refTo(c.first, c.second, i)) }
+                }
+            } else Column {
+                OutlinedTextField(
+                    query, { query = it.replace("\n", " ") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    trailingIcon = if (query.isEmpty()) null else ({
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear") }
+                    }),
+                    placeholder = { Text("Search notes") },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
+                val list = found
+                if (list != null && list.isEmpty()) Text(
+                    "No note found. Try other words, or write that note first.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    items(list.orEmpty(), key = { it.note.id }) { l ->
+                        ChoiceRow(titleOf(l.note), detailOf(l), locked = l.note.locked) { pick(l.note) }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { if (onSkip != null) TextButton(onClick = onSkip) { Text("Skip") } },
+        dismissButton = {
+            if (chosen != null) TextButton(onClick = { chosen = null }) { Text("Back") }
+            else TextButton(onClick = onDismiss) { Text(if (onSkip != null) "Stop" else "Cancel") }
+        },
+    )
+}
+
+private fun titleOf(n: Note): String =
+    n.title.trim().ifEmpty { n.plainText.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: if (n.locked) "Locked note" else "Untitled note" }
+
+@Composable
+private fun detailOf(l: LinkCandidate): String {
+    val date = friendlyDate(LocalContext.current, l.note.updated)
+    val text = l.match?.snippet?.first ?: l.note.plainText.take(200)
+    return listOfNotNull(date, l.note.folder, text.replace('\n', ' ').trim().ifEmpty { null }).joinToString(" · ")
+}
+
+@Composable
+private fun ChoiceRow(title: String, detail: String?, locked: Boolean = false, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (locked) Icon(Icons.Outlined.Lock, "Locked", Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
+    }
+}
+
+/** A linked name was tapped, but its note is gone. */
+@Composable
+fun MissingLinkDialog(name: String, onRelink: () -> Unit, onUnlink: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Can't find that note") },
+        text = {
+            Text(
+                "The note “$name” was linked to isn't here any more. It may be in the trash, or have been moved between " +
+                    "your normal and private notes.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onRelink) { Text("Link to another note") } },
+        dismissButton = { TextButton(onClick = onUnlink) { Text("Remove link") } },
+    )
+}

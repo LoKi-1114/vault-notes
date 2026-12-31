@@ -2,6 +2,7 @@ package io.github.yashvanth1114.vaultnotes.share
 
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.Annotation
 import android.text.Html
 import android.text.SpannableString
 import android.text.Spanned
@@ -12,6 +13,7 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.text.style.URLSpan
+import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.Span
 import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
@@ -21,6 +23,8 @@ import io.github.yashvanth1114.vaultnotes.data.Style
  * text) and going out on copy. Android keeps such styling as spans on a CharSequence, or as HTML.
  */
 object RichText {
+
+    private const val LINK_KEY = "vaultnotes.link"
 
     /** Plain text with styles. */
     data class Styled(val text: String, val spans: List<Span>)
@@ -35,6 +39,8 @@ object RichText {
             if (s < 0 || e <= s) continue
             fun add(style: Style) { out += Span(s, e, style) }
             when (what) {
+                // A name linked to a note, copied inside Vault Notes (numbers only, other apps ignore it).
+                is Annotation -> if (what.key == LINK_KEY) NoteRef.decode(what.value.orEmpty())?.let { out += Span(s, e, Style.LINK, it) }
                 is StyleSpan -> when (what.style) {
                     Typeface.BOLD -> add(Style.BOLD)
                     Typeface.ITALIC -> add(Style.ITALIC)
@@ -129,6 +135,7 @@ object RichText {
                 Style.STRIKE -> StrikethroughSpan()
                 Style.HIGHLIGHT -> BackgroundColorSpan(0xFFFFE866.toInt())
                 Style.BIG -> RelativeSizeSpan(1.35f)
+                Style.LINK -> Annotation(LINK_KEY, sp.ref?.encode() ?: continue)
             }
             s.setSpan(what, a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
