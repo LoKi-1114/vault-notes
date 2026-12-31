@@ -75,6 +75,16 @@ class LinksAndWheelTest {
         assertNull(NameLists.shortName("Son Heung-min"))
     }
 
+    @Test fun listsAreCalledAfterTheirHeading() {
+        fun headings(vararg b: Block) = b.toList().let { l -> NameLists.all(l).map { NameLists.heading(l, it) } }
+        assertEquals(listOf("Cricket", "Football", "Hockey"), headings(Block.Text(sports)))
+        assertEquals(listOf<String?>(null, null), headings(Block.Text("1. a\n2. b\n____\n1. c")))
+        assertEquals(listOf("Films"), headings(Block.Text("Films"), Block.Check("Up"), Block.Check("Heat")))
+        assertEquals(listOf<String?>(null), headings(Block.Text("A long sentence that is clearly no heading at all, only words.\n- a")))
+        // A picker between the lists doesn't hide the heading.
+        assertEquals(listOf("A", "B"), headings(Block.Text("A:\n1. x"), Block.Wheel(), Block.Text("B:\n1. y")))
+    }
+
     // ---- wheel
 
     @Test fun wheelGoesAfterTheListAndHasItsTwentyNames() {

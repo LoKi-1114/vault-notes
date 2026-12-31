@@ -132,6 +132,26 @@ object NameLists {
         return emptyList()
     }
 
+    /**
+     * What a list is called: the short line above it ("Hockey:" → "Hockey"). Of up to three such lines the closest one
+     * ending in ":" wins ("Cricket:" over a "V=" under it), else the closest. A ruler ("____") or another list ends the
+     * search. Null = no heading.
+     */
+    fun heading(blocks: List<Block>, list: List<Entry>): String? {
+        val first = list.firstOrNull() ?: return null
+        val found = ArrayList<String>()
+        for (l in up(blocks, first.block).dropWhile { it.block == first.block && it.start > first.start }.drop(1)) {
+            if (l.kind == Kind.ITEM) break
+            if (l.kind == Kind.BLANK) continue
+            val t = blocks[l.block].text.substring(l.start, l.end).trim()
+            if (t.none(Char::isLetterOrDigit) || t.length > 40) break
+            found += t
+            if (found.size == 3) break
+        }
+        val h = found.firstOrNull { it.endsWith(':') } ?: found.firstOrNull() ?: return null
+        return h.trimEnd(':', '=', ' ').ifEmpty { null }
+    }
+
     /** The list a random picker at block [index] takes its names from: the nearest one above it, else below it. */
     fun near(blocks: List<Block>, index: Int): List<Entry> =
         firstList(up(blocks, index - 1), upwards = true).ifEmpty { firstList(down(blocks, index + 1), upwards = false) }

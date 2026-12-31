@@ -494,6 +494,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     // ---- names linked to other notes
     var linkMenu by remember { mutableStateOf(false) }
+    var chooseLists by remember { mutableStateOf<List<ListChoice>?>(null) }
     var linkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
     var questions by remember { mutableStateOf<List<LinkQuestion>>(emptyList()) }
     var questionCount by remember { mutableIntStateOf(0) }
@@ -534,10 +535,12 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         return NameLists.nameAt(state.model(), state.focused, from)
     }
 
-    /** The list the cursor is in; without a cursor every list in the note. */
-    fun listSpot(): List<NameLists.Entry> {
-        val b = state.blocks.getOrNull(state.focused)?.takeIf { !it.isImage } ?: return NameLists.all(state.model()).flatten()
-        return NameLists.at(state.model(), state.focused, b.cursor)
+    /** Every list in the note; the one the cursor is in (or on the heading of) is ticked. */
+    fun listChoices(): List<ListChoice> {
+        val model = state.model()
+        val b = state.blocks.getOrNull(state.focused)?.takeIf { !it.isImage }
+        val here = if (b == null) emptyList() else NameLists.at(model, state.focused, b.cursor)
+        return NameLists.all(model).map { ListChoice(it, NameLists.heading(model, it), it == here) }
     }
 
     fun linkSummary() {
@@ -947,7 +950,9 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         IconButton(onClick = { linkMenu = true }) { Icon(Icons.Outlined.Link, "Link to notes") }
                         DropdownMenu(linkMenu, { linkMenu = false }) {
                             val spot = linkSpot()
-                            val list = listSpot()
+                            val lists = listChoices()
+                            // The cursor's list, or the only one: one tap links it.
+                            val direct = lists.firstOrNull { it.ticked } ?: lists.singleOrNull()
                             val linked = spot != null && state.blocks[spot.block].let { b -> SpanOps.links(b.spans).any { it.start < spot.end && it.end > spot.start } }
                             DropdownMenuItem(
                                 text = {
@@ -963,19 +968,22 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                                 leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
                                 onClick = { linkMenu = false; setLink(spot!!, null); push(true) },
                             )
-                            DropdownMenuItem(
+                            if (direct != null || lists.isEmpty()) DropdownMenuItem(
                                 text = {
                                     Text(
-                                        when {
-                                            list.isEmpty() -> "No list here to link"
-                                            focusedBlock == null -> "Link all names in this note (${list.size})"
-                                            else -> "Link all names in this list (${list.size})"
-                                        },
+                                        if (direct == null) "No list in this note to link"
+                                        else "Link all names in ${direct.heading?.let { "“$it”" } ?: "this list"} (${direct.names.size})",
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                                 leadingIcon = { Icon(Icons.Outlined.PlaylistAddCheck, null) },
-                                enabled = list.isNotEmpty(),
-                                onClick = { linkMenu = false; linkList(list) },
+                                enabled = direct != null,
+                                onClick = { linkMenu = false; if (direct != null) linkList(direct.names) },
+                            )
+                            if (lists.size > 1) DropdownMenuItem(
+                                text = { Text("Choose lists to link…") },
+                                leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
+                                onClick = { linkMenu = false; chooseLists = lists },
                             )
                         }
                     }
@@ -1104,6 +1112,9 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     linkFor?.let { e ->
         LinkDialog(vm, e.text, onPick = { ref -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
+    }
+    chooseLists?.let { l ->
+        ChooseListsDialog(l, onLink = { chooseLists = null; linkList(it) }, onDismiss = { chooseLists = null })
     }
     questions.firstOrNull()?.let { q ->
         LinkDialog(

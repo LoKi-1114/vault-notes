@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,8 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.yashvanth1114.vaultnotes.data.NameLists
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteLinks
 import io.github.yashvanth1114.vaultnotes.data.NoteRef
@@ -140,6 +144,51 @@ private fun ChoiceRow(title: String, detail: String?, locked: Boolean = false, o
         }
         if (locked) Icon(Icons.Outlined.Lock, "Locked", Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
     }
+}
+
+/** A list in the note, as shown when choosing which ones to link. */
+class ListChoice(val names: List<NameLists.Entry>, val heading: String?, val ticked: Boolean)
+
+/** Ticks the lists whose names are to be linked. */
+@Composable
+fun ChooseListsDialog(lists: List<ListChoice>, onLink: (List<NameLists.Entry>) -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    var ticked by remember { mutableStateOf(lists.indices.filter { lists[it].ticked }.toSet()) }
+    val count = ticked.sumOf { lists[it].names.size }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Link names in which lists?") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                itemsIndexed(lists) { i, l ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .toggleable(i in ticked, role = Role.Checkbox) { on -> ticked = if (on) ticked + i else ticked - i }
+                            .heightIn(min = 56.dp).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(i in ticked, onCheckedChange = null, modifier = Modifier.padding(horizontal = 8.dp))
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text(
+                                "${l.heading ?: "List ${i + 1}"} (${l.names.size})",
+                                style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                l.names.take(4).joinToString(", ") { it.text },
+                                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onLink(ticked.sorted().flatMap { lists[it].names }) }, enabled = count > 0) {
+                Text(if (count == 0) "Link" else if (count == 1) "Link 1 name" else "Link $count names")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** A linked name was tapped, but its note is gone. */
