@@ -15,7 +15,35 @@ object Links {
         """(?i)(?:https?://|www\.)[^\s<>"'`]+|(?<![@\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:$TLDS)\b(?:[/?#][^\s<>"'`]*)?""",
     )
 
+    /**
+     * Every link in [text]. No link has a space in it and every link has a dot inside, so only words like that are looked
+     * at closely: this runs on the whole text for every letter typed.
+     */
     fun find(text: String): List<Link> {
+        var out: ArrayList<Link>? = null
+        var checked = 0 // everything before this is done
+        var dot = text.indexOf('.')
+        while (dot >= 0) {
+            if (dot >= checked && dot > 0 && dot + 1 < text.length && !isGap(text[dot - 1]) && !isGap(text[dot + 1])) {
+                var s = dot
+                while (s > 0 && !isGap(text[s - 1])) s--
+                var e = dot
+                while (e < text.length && !isGap(text[e])) e++
+                val found = findIn(text.substring(s, e))
+                if (found.isNotEmpty()) {
+                    val list = out ?: ArrayList<Link>().also { out = it }
+                    found.mapTo(list) { it.copy(start = it.start + s, end = it.end + s) }
+                }
+                checked = e
+            }
+            dot = text.indexOf('.', maxOf(dot + 1, checked))
+        }
+        return out ?: emptyList()
+    }
+
+    private fun isGap(c: Char) = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+
+    private fun findIn(text: String): List<Link> {
         val out = ArrayList<Link>()
         for (m in email.findAll(text)) {
             out += Link(m.range.first, m.range.last + 1, m.value, "mailto:" + m.value, true)

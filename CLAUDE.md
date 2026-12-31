@@ -319,6 +319,15 @@ changed on top of it:
   `~/.android` now belongs to other apps, leave it alone. Clone lives in `D:\Claude Projects\Vault Notes\vault-notes`.
 - 154 JVM tests pass; emulator-tested (auto + manual links, duplicates, deleted target, locked target with PIN, wheel, search
   scroll, update install). NOT tested: links inside private notes on a device. Not pushed: the user is trying it first.
+- **0.3.1**: link menu names the list by its heading; without a cursor in a list "Choose lists to link…" (`listChoices()`).
+- **0.3.2, long notes and search faster**: `data/TextParts.kt`: texts over 12,000 characters are EDITED as several fields of
+  ~8,000 (cut at line breaks), because a field redraws all its text per letter. `state.model()` = parts (indexes of
+  `state.blocks`), `state.saved()` = what is saved, `state.whole()/change()` for every `BlockOps` call. Later parts start with
+  ZW like checklist fields (`UiBlock.pre`). Trade-off: a text selection can't cross from one part to the next.
+  `Links.find` only looks at words with a dot; `rankedHits` uses a Matcher (Regex.findAll copied the text per hit);
+  `sortedNotes` keeps the read list between letters (`refresh(widget = true)` drops it); search waits 80 ms (was 150).
+  Emulator, same notes, 0.3.1 → 0.3.2: typing in 100k characters p50 101 → 17 ms, late frames 77% → 10%; 20k 32 → 17 ms;
+  CPU for one search 1.8-2.6 s → 0.8-1.0 s, same matches. 164 JVM tests pass (`LongNoteTest`).
 
 ## Pick up here
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.

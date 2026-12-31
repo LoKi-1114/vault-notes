@@ -56,6 +56,9 @@ data class Note(
 ) {
     val plainText: String get() = blocks.filter { !it.isMedia }.joinToString("\n") { it.text }
 
+    /** Length of [plainText], without building it. */
+    val textLength: Int get() = blocks.sumOf { if (it.isMedia) 0 else it.text.length + 1 }.let { if (it > 0) it - 1 else 0 }
+
     val isBlank: Boolean get() = title.isBlank() && blocks.all { !it.isMedia && it.text.isBlank() }
 
     val isChecklist: Boolean get() = blocks.any { it is Block.Check }

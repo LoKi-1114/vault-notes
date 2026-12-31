@@ -290,13 +290,22 @@ object Search {
      * ending at a word end, with or without spaces between its letters ("abc 482" finds "abc 482" and "abc482",
      * not "abc 4823" or "xabc 482"). Folded range [first, last], or null.
      */
-    internal fun wholePiece(text: String, p: String): IntRange? = wholeRegex(p)?.find(text)?.range
+    internal fun wholePiece(text: String, p: String): IntRange? {
+        val m = wholeRegex(p)?.matcher(text) ?: return null
+        return if (m.find()) m.start() until m.end() else null
+    }
 
-    private fun wholeRegex(p: String): Regex? {
+    /** The patterns of the last searches: one search uses the same few for every note. */
+    private val patterns = object : LinkedHashMap<String, java.util.regex.Pattern>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, java.util.regex.Pattern>?) = size > 64
+    }
+
+    private fun wholeRegex(p: String): java.util.regex.Pattern? {
+        synchronized(patterns) { patterns[p] }?.let { return it }
         val letters = p.replace(" ", "")
         if (letters.isEmpty()) return null
         val body = letters.map { Regex.escape(it.toString()) }.joinToString(" ?")
-        return Regex("(?<![^ ])$body(?![^ ])")
+        return java.util.regex.Pattern.compile("(?<![^ ])$body(?![^ ])").also { synchronized(patterns) { patterns[p] = it } }
     }
 
     /** How close one hit is to the query; higher is closer. */
@@ -327,9 +336,14 @@ object Search {
         if (!q.literal && q.sequence.isNotEmpty()) {
             val seq = q.sequence
             val tries = listOfNotNull(seq, q.alt[seq.last()]?.let { seq.dropLast(1) + it }).map { it.joinToString(" ") }
-            for (p in tries) wholeRegex(p)?.findAll(f.text)?.forEach { m ->
-                val r = f.original(m.range.first, m.range.last + 1)
-                if (free(r)) add(r, HIT_WHOLE)
+            for (p in tries) {
+                if (!f.compact.text.contains(p.replace(" ", ""))) continue
+                // Not Regex.findAll: that copies the whole text again for every hit.
+                val m = wholeRegex(p)?.matcher(f.text) ?: continue
+                while (m.find()) {
+                    val r = f.original(m.start(), m.end())
+                    if (free(r)) add(r, HIT_WHOLE)
+                }
             }
             for (p in tries) {
                 var i = f.text.indexOf(p)
@@ -555,11 +569,14 @@ object Search {
     }
 }
 
-/** Search notes, best matches first (stable inside a rank, so the caller's order is kept). */
-fun List<Note>.searchFor(query: String, cache: SearchCache? = null): List<Note> {
+/**
+ * Search notes, best matches first (stable inside a rank, so the caller's order is kept). [check] runs before each note:
+ * it can throw to stop a search that is out of date.
+ */
+fun List<Note>.searchFor(query: String, cache: SearchCache? = null, check: () -> Unit = {}): List<Note> {
     val q = Search.parse(query)
     if (q.isEmpty) return this
-    return map { it to Search.rank(q, cache?.get(it) ?: Search.haystack(it)) }
+    return map { check(); it to Search.rank(q, cache?.get(it) ?: Search.haystack(it)) }
         .filter { it.second > 0 }
         .sortedByDescending { it.second }
         .map { it.first }

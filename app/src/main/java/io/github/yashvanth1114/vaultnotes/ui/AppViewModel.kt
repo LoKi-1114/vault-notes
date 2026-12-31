@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
@@ -96,6 +97,9 @@ class EditorSession(val vault: Boolean, initial: Note, var lockKey: SecretKey?) 
 
 /** A note to link to, with what its row shows for the search. */
 class LinkCandidate(val note: Note, val match: Search.CardMatch?)
+
+/** How long a search waits for the next letter. */
+private const val SEARCH_WAIT = 80L
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NotesApp
@@ -156,7 +160,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Works out [vaultList] in the background, like [refresh] does for normal notes (sorting and searching long notes
-     * on the screen's thread made typing in the search bar lag). [wait]: a letter was typed, wait 150 ms for the next.
+     * on the screen's thread made typing in the search bar lag). [wait]: a letter was typed, wait [SEARCH_WAIT] for the next.
      */
     private fun refreshVault(wait: Boolean = false) {
         vaultJob?.cancel()
@@ -165,28 +169,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val f = vaultFolder
         val q = vaultQuery
         vaultJob = viewModelScope.launch {
-            if (wait) delay(150)
-            val view = withContext(Dispatchers.Default) { vaultView(all, sort, f, q) }
+            if (wait) delay(SEARCH_WAIT)
+            val view = withContext(Dispatchers.Default) { vaultView(all, sort, f, q) { ensureActive() } }
             if (vaultOpen) vaultList = view
         }
     }
 
     /** Private notes to show for [sort], [folder] and [query], with what each card highlights. Not on the screen's thread. */
-    private fun vaultView(all: List<Note>, sort: SortOrder, folder: String?, query: String): ListView {
-        val shown = all.filter { it.deleted == null && (folder == null || it.folder == folder) }
-            .sortedFor(sort).searchFor(query, vaultSearchCache)
-        val view = ListView(shown, cardMatches(shown, query, vaultSearchCache), query)
-        // Private notes were locked while this ran: don't leave their text in the search cache.
-        if (!vaultOpen) vaultSearchCache.clear()
-        return view
+    private fun vaultView(all: List<Note>, sort: SortOrder, folder: String?, query: String, check: () -> Unit = {}): ListView {
+        try {
+            val shown = all.filter { it.deleted == null && (folder == null || it.folder == folder) }
+                .sortedFor(sort).searchFor(query, vaultSearchCache, check)
+            return ListView(shown, cardMatches(shown, query, vaultSearchCache, check), query)
+        } finally {
+            // Private notes were locked while this ran (also when [check] stopped it): don't leave their text in the search cache.
+            if (!vaultOpen) vaultSearchCache.clear()
+        }
     }
 
     class ListView(val notes: List<Note>, val matches: Map<Long, Search.CardMatch>, val query: String)
 
-    private fun cardMatches(list: List<Note>, query: String, cache: SearchCache): Map<Long, Search.CardMatch> {
+    private fun cardMatches(list: List<Note>, query: String, cache: SearchCache, check: () -> Unit = {}): Map<Long, Search.CardMatch> {
         val q = Search.parse(query)
         if (q.isEmpty) return emptyMap()
-        return list.associate { it.id to Search.cardMatch(q, cache.get(it), it.locked) }
+        return list.associate { check(); it.id to Search.cardMatch(q, cache.get(it), it.locked) }
     }
     private val vaultSearchCache = SearchCache()
     private val publicSearchCache = SearchCache()
@@ -451,23 +457,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Reloads the normal-notes list. [widget]: notes may have changed, so redraw the home-screen widget too. */
     fun refresh(widget: Boolean = true) {
         refreshJob?.cancel()
+        // Only the search changed: the sorted notes of last time will do, no need to read them all again.
+        if (widget) sortedNotes = null
         val q = query
         val f = folder
         val sort = prefs.value.sort
         refreshJob = viewModelScope.launch {
-            val (n, fs, m) = withContext(Dispatchers.IO) {
-                val shown = publicStore.list(false, "", f).sortedFor(sort).searchFor(q, publicSearchCache)
-                Triple(shown, publicStore.folders(), cardMatches(shown, q, publicSearchCache))
+            val (n, all, m) = withContext(Dispatchers.IO) {
+                val kept = sortedNotes?.takeIf { it.folder == f && it.sort == sort }
+                val all = kept ?: SortedNotes(f, sort, publicStore.list(false, "", f).sortedFor(sort), publicStore.folders())
+                ensureActive() // cancelled by a newer refresh: don't keep a list that may be out of date
+                val shown = all.notes.searchFor(q, publicSearchCache) { ensureActive() }
+                Triple(shown, all, cardMatches(shown, q, publicSearchCache) { ensureActive() })
             }
             notes = n
             noteMatches = m
             notesQuery = q
-            folders = fs
+            folders = all.folders
+            sortedNotes = all
             loaded = true
             if (stack.any { it is Screen.Trash && !it.vault }) refreshTrash()
             if (widget) withContext(Dispatchers.IO) { runCatching { NotesWidget.refresh(app) } }
         }
     }
+
+    /** The normal notes as last read, for the next letter of a search. Null when they may have changed. */
+    private class SortedNotes(val folder: String?, val sort: SortOrder, val notes: List<Note>, val folders: List<String>)
+    @Volatile private var sortedNotes: SortedNotes? = null
 
     private fun refreshTrash() {
         viewModelScope.launch {
@@ -479,7 +495,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         query = q
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            delay(150)
+            delay(SEARCH_WAIT)
             refresh(widget = false)
         }
     }

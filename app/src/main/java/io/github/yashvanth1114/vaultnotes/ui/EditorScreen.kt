@@ -167,6 +167,7 @@ import io.github.yashvanth1114.vaultnotes.data.isMedia
 import io.github.yashvanth1114.vaultnotes.data.Span
 import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
+import io.github.yashvanth1114.vaultnotes.data.TextParts
 import io.github.yashvanth1114.vaultnotes.ui.theme.LocalDark
 import io.github.yashvanth1114.vaultnotes.ui.theme.noteBackground
 import kotlinx.coroutines.launch
@@ -177,12 +178,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.cancelChildren
 import java.io.File
 
-/** Checklist fields start with this invisible character, so a backspace at the start can be noticed. */
+/** Checklist fields and later parts of a long text start with this invisible character, so a backspace at the start can be noticed. */
 private const val ZW = '​'
 
 @Stable
-private class UiBlock(val key: Long, val source: Block, value: TextFieldValue, done: Boolean, spans: List<Span>) {
+private class UiBlock(
+    val key: Long, val source: Block, value: TextFieldValue, done: Boolean, spans: List<Span>,
+    /** The text goes on from the block above (see [TextParts]). */
+    val isPart: Boolean = false,
+) {
     val isCheck = source is Block.Check
+    /** 1 when the field starts with [ZW], which is not part of the text. */
+    val pre = if (isCheck || isPart) 1 else 0
     /** A picture or random picker: no text of its own. */
     val isImage = source.isMedia
     var value by mutableStateOf(value)
@@ -193,13 +200,25 @@ private class UiBlock(val key: Long, val source: Block, value: TextFieldValue, d
     var layout: TextLayoutResult? = null
     var coords: LayoutCoordinates? = null
     var hasFocus by mutableStateOf(false)
-    val text: String get() = if (isCheck) value.text.removePrefix(ZW.toString()) else value.text
+    val text: String get() = if (pre == 1) value.text.removePrefix(ZW.toString()) else value.text
     /** Cursor position in [text]. */
-    val cursor: Int get() = if (isCheck) (value.selection.start - 1).coerceAtLeast(0) else value.selection.start
+    val cursor: Int get() = (value.selection.start - pre).coerceAtLeast(0)
     /** Selection end in [text]. */
-    val selectionEnd: Int get() = if (isCheck) (value.selection.end - 1).coerceAtLeast(0) else value.selection.end
+    val selectionEnd: Int get() = (value.selection.end - pre).coerceAtLeast(0)
+    /** The selection in [text], start before end. */
+    val selected: TextRange get() = TextRange(minOf(cursor, selectionEnd), maxOf(cursor, selectionEnd))
 
-    fun toBlock(): Block = when (source) {
+    private var made: Block? = null
+    private var madeFrom: Triple<AnnotatedString, Boolean, List<Span>>? = null
+
+    /** The same object as last time when nothing changed: a letter typed in one block costs nothing for the others. */
+    fun toBlock(): Block {
+        val from = madeFrom
+        made?.let { if (from != null && from.first === value.annotatedString && from.second == done && from.third === spans) return it }
+        return make().also { made = it; madeFrom = Triple(value.annotatedString, done, spans) }
+    }
+
+    private fun make(): Block = when (source) {
         is Block.Image, is Block.Wheel -> source
         is Block.Check -> Block.Check(text, done, SpanOps.clean(spans, text.length))
         is Block.Text -> Block.Text(text, SpanOps.clean(spans, text.length))
@@ -233,8 +252,8 @@ private class EditorState(note: Note) {
     /** The selected part of the focused text block with its styles, when its text is [copied]. */
     fun selectedStyled(copied: String): RichText.Styled? {
         val b = blocks.getOrNull(focused)?.takeIf { it.source is Block.Text && it.hasFocus } ?: return null
-        val sel = b.value.selection
-        if (sel.collapsed || b.value.text.substring(sel.min, sel.max) != copied) return null
+        val sel = b.selected
+        if (sel.collapsed || b.text.substring(sel.min, sel.max) != copied) return null
         return RichText.Styled(copied, SpanOps.slice(b.spans, sel.min, sel.max))
     }
     private var nextKey = 0L
@@ -254,7 +273,11 @@ private class EditorState(note: Note) {
      * Rebuilds the blocks from [list]. Block [focus] gets the cursor at [cursor] (to [cursorEnd] if given);
      * every other block keeps the cursor it had if its text is unchanged (else the end of its text).
      */
-    fun load(list: List<Block>, focus: Int?, cursor: Int, cursorEnd: Int = cursor) {
+    fun load(list: List<Block>, focus: Int?, cursor: Int, cursorEnd: Int = cursor) =
+        loadParts(TextParts.split(list, focus, cursor, cursorEnd))
+
+    private fun loadParts(at: TextParts.At) {
+        val (list, focus, cursor, cursorEnd) = at
         val old = blocks.toList()
         blocks.clear()
         list.forEachIndexed { i, b ->
@@ -265,7 +288,8 @@ private class EditorState(note: Note) {
             blocks += when (b) {
                 is Block.Text -> {
                     val (s, e) = range(b.text)
-                    UiBlock(nextKey++, b, TextFieldValue(b.text, TextRange(s, e)), false, b.spans)
+                    if (list.getOrNull(i - 1) is Block.Text) UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), false, b.spans, isPart = true)
+                    else UiBlock(nextKey++, b, TextFieldValue(b.text, TextRange(s, e)), false, b.spans)
                 }
                 is Block.Check -> {
                     val (s, e) = range(b.text)
@@ -282,7 +306,18 @@ private class EditorState(note: Note) {
 
     fun apply(edit: BlockOps.Edit) = load(edit.blocks, edit.focus, edit.cursor)
 
+    /** The blocks as edited (long texts in parts): indexes and offsets are those of [blocks]. */
     fun model(): List<Block> = blocks.map { it.toBlock() }
+
+    /** The blocks as saved. */
+    fun saved(): List<Block> = TextParts.join(model())
+
+    /** The blocks as saved with a place in them: what [BlockOps] works on. */
+    fun whole(index: Int?, cursor: Int = 0): TextParts.At = TextParts.joinAt(model(), index, cursor)
+
+    /** Edits the note's structure at block [index] ([op] gets the blocks as saved). */
+    fun change(index: Int, cursor: Int = 0, op: (List<Block>, Int, Int) -> BlockOps.Edit) =
+        whole(index, cursor).let { apply(op(it.blocks, it.index!!, it.cursor)) }
 
     /** Where the cursor is now (null when neither the title nor a block has it). */
     fun caret(): Caret? {
@@ -470,12 +505,13 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     fun push(structural: Boolean = false) {
         state.record(structural)
-        vm.editDraft { it.copy(title = state.title.text, blocks = state.model()) }
+        vm.editDraft { it.copy(title = state.title.text, blocks = state.saved()) }
     }
 
     fun insertImage(img: Block.Image) {
         val i = state.focused.takeIf { it in state.blocks.indices }
-        state.apply(BlockOps.insertImage(state.model(), i, i?.let { state.blocks[it].cursor } ?: 0, img))
+        val at = state.whole(i, i?.let { state.blocks[it].cursor } ?: 0)
+        state.apply(BlockOps.insertImage(at.blocks, at.index, at.cursor, img))
         push(true)
     }
 
@@ -583,12 +619,13 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     fun addWheel() {
         val b = state.blocks.getOrNull(state.focused)
-        val edit = BlockOps.insertWheel(state.model(), state.focused.takeIf { b != null }, b?.cursor ?: 0)
+        val at = state.whole(state.focused.takeIf { b != null }, b?.cursor ?: 0)
+        val edit = BlockOps.insertWheel(at.blocks, at.index, at.cursor)
+        val added = edit.blocks.firstOrNull { w -> w is Block.Wheel && at.blocks.none { it === w } }
         state.load(edit.blocks, null, 0)
         state.focused = -1
         push(true)
-        wheelAt = state.blocks.getOrNull(edit.focus - 1)?.takeIf { it.source is Block.Wheel }?.key
-            ?: state.blocks.lastOrNull { it.source is Block.Wheel }?.key
+        wheelAt = state.blocks.firstOrNull { it.source === added }?.key
     }
 
     // New notes open with the keyboard in the title (Enter there moves on to the body).
@@ -631,7 +668,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     fun toggleStyle(style: Style) {
         val b = focusedBlock ?: return
         if (b.isCheck || b.isImage) return
-        val sel = b.value.selection
+        val sel = b.selected
         if (sel.collapsed) {
             state.typing = if (style in state.typing) state.typing - style else state.typing + style
         } else {
@@ -643,9 +680,9 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     fun toggleList(numbered: Boolean) {
         val b = focusedBlock ?: return
         if (b.isCheck || b.isImage) return
-        val sel = b.value.selection
+        val sel = b.selected
         val r = ListOps.toggle(b.text, b.spans, sel.min, sel.max, numbered)
-        b.value = TextFieldValue(r.text, TextRange(r.cursor))
+        b.value = b.field(r.text, r.cursor)
         b.spans = r.spans
         push(true)
     }
@@ -695,7 +732,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         val field = b.coords?.takeIf { it.isAttached } ?: return false
         val box = content[0]?.takeIf { it.isAttached } ?: return false
         if (viewport <= 0) return false
-        val at = (h.range.first + if (b.isCheck) 1 else 0).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
+        val at = (h.range.first + b.pre).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
         val rect = layout.getBoundingBox(at)
         val top = box.localPositionOf(field, Offset(0f, rect.top)).y
         val bottom = box.localPositionOf(field, Offset(0f, rect.bottom)).y
@@ -890,7 +927,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val active = focusedBlock?.let { b ->
-                            val sel = b.value.selection
+                            val sel = b.selected
                             if (sel.collapsed) state.typing
                             else Style.entries.filter { SpanOps.covers(b.spans, sel.min, sel.max, it) }.toSet()
                         } ?: emptySet()
@@ -991,7 +1028,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         Icon(Icons.Outlined.TextFormat, "Text format", tint = if (formatBar) scheme.primary else scheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { colorSheet = true }) { Icon(Icons.Outlined.Palette, "Colour") }
-                    val count = note.plainText.length + note.title.length
+                    val count = note.textLength + note.title.length
                     Text(
                         (if (note.id == 0L) "New" else friendlyDate(ctx, note.updated)) + " · $count",
                         style = MaterialTheme.typography.labelSmall,
@@ -1082,7 +1119,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index), { l -> tapLink(b, l) }) { s -> push(s) }
                         else -> TextBlock(
                             state, index, b, bodyStyle, dark,
-                            showHint = state.blocks.size == 1, find = marksFor(index), onLink = { l -> tapLink(b, l) }, push = { s -> push(s) },
+                            showHint = state.blocks.size == 1, goesOn = state.blocks.getOrNull(index + 1)?.isPart == true, find = marksFor(index), onLink = { l -> tapLink(b, l) }, push = { s -> push(s) },
                         )
                     }
                 }
@@ -1137,11 +1174,12 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         else {
             val list = NameLists.near(state.model(), index)
             fun change(items: List<String>?) {
-                val blocks = state.model().toMutableList().also { it[index] = Block.Wheel(items) }
+                val changed = Block.Wheel(items)
+                val blocks = state.model().toMutableList().also { it[index] = changed }
                 state.load(blocks, null, 0)
                 state.focused = -1
                 push(true)
-                wheelAt = state.blocks[index].key
+                wheelAt = state.blocks.firstOrNull { it.source === changed }?.key
             }
             WheelDialog(
                 entries = wheel.items?.map { WheelEntry(it) } ?: list.map { e ->
@@ -1156,7 +1194,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 },
                 onRemove = {
                     wheelAt = null
-                    state.load(BlockOps.removeItem(state.model(), index).blocks, null, 0)
+                    state.load(state.whole(index).let { BlockOps.removeItem(it.blocks, it.index!!) }.blocks, null, 0)
                     state.focused = -1
                     push(true)
                 },
@@ -1173,7 +1211,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     )
     if (shareSheet) ShareSheet(
         protectedNote = session.vault || note.locked,
-        onPick = { f -> shareSheet = false; vm.shareEditor(session.note.copy(title = state.title.text, blocks = state.model()), f) },
+        onPick = { f -> shareSheet = false; vm.shareEditor(session.note.copy(title = state.title.text, blocks = state.saved()), f) },
         onDismiss = { shareSheet = false },
     )
     if (reminderDialog) ReminderDialog(
@@ -1211,7 +1249,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 bitmap, isDrawing = img.sketch != null,
                 onDelete = {
                     viewing = null
-                    state.apply(BlockOps.removeItem(state.model(), index))
+                    state.change(index) { l, i, _ -> BlockOps.removeItem(l, i) }
                     push(true)
                 },
                 onEditDrawing = { viewing = null; drawing = index to img.sketch },
@@ -1232,17 +1270,17 @@ private fun FormatButton(icon: ImageVector, label: String, active: Boolean, enab
 }
 
 private fun toggleChecklist(state: EditorState) {
-    val i = state.focused
-    val model = state.model()
+    val at = state.focused.takeIf { it in state.blocks.indices }
+    val (model, i, cursor) = state.whole(at, at?.let { state.blocks[it].cursor } ?: 0)
     val edit = when {
-        i !in model.indices || state.blocks[i].isImage -> {
+        i == null || model[i].isMedia -> {
             // Nothing focused: start a checklist item at the end.
             val base = if ((model.lastOrNull() as? Block.Text)?.text?.isEmpty() == true) model.dropLast(1) else model
             val list = base + Block.Check("")
             BlockOps.Edit(list, list.lastIndex, 0)
         }
-        state.blocks[i].isCheck -> BlockOps.checkToText(model, i, state.blocks[i].cursor)
-        else -> BlockOps.lineToCheck(model, i, state.blocks[i].cursor)
+        model[i] is Block.Check -> BlockOps.checkToText(model, i, cursor)
+        else -> BlockOps.lineToCheck(model, i, cursor)
     }
     state.apply(edit)
 }
@@ -1266,19 +1304,25 @@ private fun ImageBlockView(vm: AppViewModel, img: Block.Image, onClick: () -> Un
 
 @Composable
 private fun TextBlock(
-    state: EditorState, index: Int, b: UiBlock, style: TextStyle, dark: Boolean, showHint: Boolean,
+    state: EditorState, index: Int, b: UiBlock, style: TextStyle, dark: Boolean, showHint: Boolean, goesOn: Boolean,
     find: FindMarks, onLink: (Span) -> Unit, push: (Boolean) -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    // Parts of one long text follow each other without a gap.
+    Box(Modifier.fillMaxWidth().padding(top = if (b.isPart) 0.dp else 2.dp, bottom = if (goesOn) 0.dp else 2.dp)) {
         if (showHint && b.value.text.isEmpty()) {
             Text("Start writing…", style = style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f)))
         }
         BasicTextField(
             b.value,
-            onValueChange = { v -> if (onTextChanged(state, b, v)) push(false) },
+            onValueChange = { v ->
+                if (state.blocks.getOrNull(index) === b) onTextChanged(state, index, b, v)?.let { push(it) }
+            },
             onTextLayout = { b.layout = it },
             textStyle = style,
-            visualTransformation = SpanTransformation(b.spans, dark, MaterialTheme.colorScheme.primary, find),
+            visualTransformation = SpanTransformation(
+                if (b.pre == 0) b.spans else SpanOps.shift(b.spans, b.pre), dark, MaterialTheme.colorScheme.primary,
+                if (b.pre == 0) find else find.shifted(b.pre),
+            ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -1289,7 +1333,7 @@ private fun TextBlock(
                     b.hasFocus = it.isFocused
                     if (it.isFocused) {
                         state.focused = index
-                        state.typing = SpanOps.stylesAt(b.spans, b.value.selection.start)
+                        state.typing = SpanOps.stylesAt(b.spans, b.cursor)
                         state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.value.text, s.start) }
                         state.noteCaret()
                     }
@@ -1299,16 +1343,57 @@ private fun TextBlock(
     }
 }
 
-/** Returns true when the text changed. */
-private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Boolean {
-    val old = b.value
+/** [text] with the cursor at [cursor], as this block's field holds it. */
+private fun UiBlock.field(text: String, cursor: Int) =
+    if (pre == 0) TextFieldValue(text, TextRange(cursor)) else TextFieldValue(ZW + text, TextRange(cursor + 1))
+
+/** Returns null when the text didn't change, else whether it was a structural change. */
+private fun onTextChanged(state: EditorState, index: Int, b: UiBlock, field: TextFieldValue): Boolean? {
+    val before = b.value.text.length
+    val changed = onFieldChanged(state, index, b, field)
+    // Grown too long for one field (a big paste, or line after line typed): cut it into parts.
+    if (changed == false && b.text.length > TextParts.LONG) {
+        val added = b.value.text.length - before
+        val newLine = added == 1 && b.cursor > 0 && b.text[b.cursor - 1] == '\n'
+        if ((added > 500 || newLine) && TextParts.split(listOf(b.toBlock())).blocks.size > 1) {
+            state.load(state.model(), index, b.cursor, b.selectionEnd)
+            return true
+        }
+    }
+    return changed
+}
+
+private fun onFieldChanged(state: EditorState, index: Int, b: UiBlock, field: TextFieldValue): Boolean? {
+    if (b.pre == 0) return if (textChanged(state, b, b.value, field) { b.value = it }) false else null
+    // A later part of a long text: the same without the invisible character in front.
+    if (!field.text.startsWith(ZW)) {
+        if (field.text == b.text) {
+            state.apply(TextParts.backspaceAtStart(state.model(), index))
+            return true
+        }
+        // The character was replaced (e.g. select all + type): put it back.
+        val old = TextFieldValue(b.text, b.selected)
+        return if (textChanged(state, b, old, field) { b.value = b.field(it.text, it.selection.end) }) false else null
+    }
+    fun bare(v: TextFieldValue) = TextFieldValue(v.text.substring(1), TextRange((v.selection.start - 1).coerceAtLeast(0), (v.selection.end - 1).coerceAtLeast(0)))
+    val new = bare(field)
+    val changed = textChanged(state, b, bare(b.value), new) {
+        // Keep the keyboard's own value (with the word being composed) unless the text was changed further.
+        b.value = if (it === new) field.copy(selection = TextRange(field.selection.start.coerceAtLeast(1), field.selection.end.coerceAtLeast(1)))
+        else b.field(it.text, it.selection.end)
+    }
+    return if (changed) false else null
+}
+
+/** The text of [b] goes from [old] to [v]; [set] stores it. Returns true when it changed. */
+private fun textChanged(state: EditorState, b: UiBlock, old: TextFieldValue, v: TextFieldValue, set: (TextFieldValue) -> Unit): Boolean {
     if (v.text == old.text) {
         if (v.selection != old.selection) {
             // Only the cursor moved (a tap): on a link, offer Open / Copy / Share.
             state.link = if (v.selection.collapsed) Links.at(v.text, v.selection.start) else null
             if (v.selection.collapsed) state.typing = SpanOps.stylesAt(b.spans, v.selection.start)
         }
-        b.value = v
+        set(v)
         if (v.selection != old.selection) state.noteCaret()
         return false
     }
@@ -1331,7 +1416,7 @@ private fun onTextChanged(state: EditorState, b: UiBlock, v: TextFieldValue): Bo
     if (paste != null) {
         b.spans = SpanOps.clean(SpanOps.adjust(b.spans, old.text, nv.text, emptySet()) + SpanOps.shift(paste.first.spans, paste.second), nv.text.length)
     } else b.spans = SpanOps.adjust(b.spans, old.text, nv.text, state.typing)
-    b.value = nv
+    set(nv)
     return true
 }
 
@@ -1355,7 +1440,12 @@ private class StyledClipboard(private val base: Clipboard, private val state: Ed
         val data = clipEntry?.clipData
         val copied = data?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()
         val styled = copied?.let { state.selectedStyled(it) }?.takeIf { it.spans.isNotEmpty() }
-        if (styled == null) { base.setClipEntry(clipEntry); return }
+        if (styled == null) {
+            // Selected from the very start of a checklist item or part: without the invisible character.
+            if (copied != null && copied.startsWith(ZW)) base.setClipEntry(ClipEntry(ClipData.newPlainText(data.description.label, copied.substring(1))))
+            else base.setClipEntry(clipEntry)
+            return
+        }
         val rich = ClipData.newHtmlText(
             data.description.label ?: "Note text",
             RichText.toSpanned(styled.text, styled.spans),
@@ -1460,7 +1550,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 .tapPlacesCursor(state, b, onLink),
         )
         IconButton(
-            onClick = { state.apply(BlockOps.removeItem(state.model(), index)); push(true) },
+            onClick = { state.change(index) { l, i, _ -> BlockOps.removeItem(l, i) }; push(true) },
             modifier = Modifier.size(40.dp).alpha(if (focused) 1f else 0f),
             enabled = focused,
         ) { Icon(Icons.Outlined.Close, "Remove item", Modifier.size(18.dp), tint = scheme.onSurfaceVariant) }
@@ -1473,7 +1563,7 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     if (!v.text.startsWith(ZW)) {
         if (old.text.startsWith(ZW) && v.text == old.text.substring(1)) {
             // Backspace at the start of the item.
-            state.apply(BlockOps.backspaceAtStart(state.model(), index))
+            state.change(index) { l, i, _ -> BlockOps.backspaceAtStart(l, i) }
             return true
         }
         // The marker was replaced (e.g. select-all + type): put it back.
@@ -1482,7 +1572,7 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     }
     val text = v.text.substring(1)
     if ('\n' in text) {
-        state.apply(BlockOps.checkTextChanged(state.model(), index, text, v.selection.start - 1))
+        state.change(index) { l, i, _ -> BlockOps.checkTextChanged(l, i, text, v.selection.start - 1) }
         return true
     }
     // Keep the cursor after the invisible marker.
@@ -1498,7 +1588,7 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
 private fun UiBlock.linkUnder(pos: Offset, slack: Float): Span? {
     if (spans.none { it.style == Style.LINK }) return null
     val layout = layout ?: return null
-    val shift = if (isCheck) 1 else 0
+    val shift = pre
     val at = layout.getOffsetForPosition(pos)
     for (i in intArrayOf(at, at - 1)) {
         if (i < shift || i >= layout.layoutInput.text.length) continue
@@ -1542,8 +1632,7 @@ private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock, onLink: (Sp
         }
         val layout = b.layout ?: return@awaitEachGesture
         tap.consume()
-        val min = if (b.isCheck) 1 else 0
-        val offset = layout.getOffsetForPosition(tap.position).coerceIn(min, b.value.text.length)
+        val offset = layout.getOffsetForPosition(tap.position).coerceIn(b.pre, b.value.text.length)
         b.value = b.value.copy(selection = TextRange(offset))
         state.focusRequest = b.key
     }
