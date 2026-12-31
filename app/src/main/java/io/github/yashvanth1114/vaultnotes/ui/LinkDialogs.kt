@@ -14,6 +14,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -46,12 +47,12 @@ import kotlinx.coroutines.delay
 
 /**
  * Chooses the note [name] links to (with the notes search, starting with the name), then the place in it when the name
- * is there more than once. [progress] ("2 of 5") and [onSkip] are for linking a whole list, one name after the other.
+ * is there more than once. [onNone]: the name shall have no link.
  */
 @Composable
 fun LinkDialog(
-    vm: AppViewModel, name: String, progress: String? = null,
-    onPick: (NoteRef) -> Unit, onSkip: (() -> Unit)? = null, onDismiss: () -> Unit,
+    vm: AppViewModel, name: String,
+    onPick: (NoteRef, Note) -> Unit, onNone: (() -> Unit)? = null, onDismiss: () -> Unit,
 ) {
     var query by remember(name) { mutableStateOf(name) }
     var found by remember(name) { mutableStateOf<List<LinkCandidate>?>(null) }
@@ -64,10 +65,10 @@ fun LinkDialog(
     fun pick(note: Note) {
         val places = if (note.locked) emptyList() else NoteLinks.places(name, note.blocks)
         when {
-            NoteLinks.sameName(name, note.title) -> onPick(NoteLinks.refToTop(note))
-            places.isEmpty() -> onPick(NoteLinks.refTo(note))
+            NoteLinks.sameName(name, note.title) -> onPick(NoteLinks.refToTop(note), note)
+            places.isEmpty() -> onPick(NoteLinks.refTo(note), note)
             places.size == 1 && NoteLinks.match(name, listOf(note.copy(blocks = emptyList()))) == NoteLinks.Match.None ->
-                onPick(NoteLinks.refTo(note, places, 0))
+                onPick(NoteLinks.refTo(note, places, 0), note)
             else -> chosen = note to places
         }
     }
@@ -77,16 +78,15 @@ fun LinkDialog(
         title = {
             Column {
                 Text(if (chosen == null) "Link “$name” to" else "Where in the note?", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (progress != null) Text(progress, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         text = {
             val c = chosen
             if (c != null) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                item { ChoiceRow("Top of the note", titleOf(c.first)) { onPick(NoteLinks.refToTop(c.first)) } }
+                item { ChoiceRow("Top of the note", titleOf(c.first)) { onPick(NoteLinks.refToTop(c.first), c.first) } }
                 itemsIndexed(c.second) { i, p ->
                     HorizontalDivider()
-                    ChoiceRow(p.line, null) { onPick(NoteLinks.refTo(c.first, c.second, i)) }
+                    ChoiceRow(p.line, null) { onPick(NoteLinks.refTo(c.first, c.second, i), c.first) }
                 }
             } else Column {
                 OutlinedTextField(
@@ -113,10 +113,10 @@ fun LinkDialog(
                 }
             }
         },
-        confirmButton = { if (onSkip != null) TextButton(onClick = onSkip) { Text("Skip") } },
+        confirmButton = { if (onNone != null && chosen == null) TextButton(onClick = onNone) { Text("No link") } },
         dismissButton = {
             if (chosen != null) TextButton(onClick = { chosen = null }) { Text("Back") }
-            else TextButton(onClick = onDismiss) { Text(if (onSkip != null) "Stop" else "Cancel") }
+            else TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
 }
@@ -143,6 +143,78 @@ private fun ChoiceRow(title: String, detail: String?, locked: Boolean = false, o
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (locked) Icon(Icons.Outlined.Lock, "Locked", Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
+    }
+}
+
+/** One name of the review before linking. [before] = the link it has now, [ref] = the one it will have (to [note]). */
+data class LinkRow(val entry: NameLists.Entry, val found: NoteLinks.Match?, val before: NoteRef?, val ref: NoteRef?, val note: Note?)
+
+/** Shows where every name would lead, before anything is linked. Tapping a name chooses its note by hand. */
+@Composable
+fun ReviewLinksDialog(vm: AppViewModel, found: List<LinkRow>, onLink: (List<LinkRow>) -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    var rows by remember { mutableStateOf(found) }
+    var choosing by remember { mutableStateOf<Int?>(null) }
+    val unsure = found.indices.filter { found[it].ref == null }
+    val sure = found.indices.filter { found[it].ref != null }
+    val changed = rows.filter { it.ref != it.before }
+
+    @Composable
+    fun row(i: Int) {
+        val r = rows[i]
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Choose the note") { choosing = i }
+                .heightIn(min = 56.dp).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(r.entry.text, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    when {
+                        r.ref != null && r.note != null -> "→ " + titleOf(r.note) + (if (r.ref.nth >= 0 && r.ref.line != null) " (in the text)" else "") + if (r.ref == r.before) " · linked already" else ""
+                        (r.found == NoteLinks.Match.Guess || r.found == NoteLinks.Match.Ask) && r.note != null -> "Maybe “${titleOf(r.note)}”? Tap to choose"
+                        r.found == NoteLinks.Match.Ask || r.found == NoteLinks.Match.Guess -> "Several notes fit. Tap to choose"
+                        r.found == NoteLinks.Match.None -> "No note found. Tap to choose"
+                        else -> "No link"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = if (r.ref != null) scheme.primary else scheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Icons.Outlined.Edit, "Change", Modifier.padding(start = 8.dp).size(18.dp), tint = scheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
+    fun header(text: String) = Text(
+        text, style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Check the links") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+                if (unsure.isNotEmpty()) item { header("Need you (${unsure.size})") }
+                items(unsure) { row(it) }
+                if (sure.isNotEmpty()) item { header("Found (${sure.size})") }
+                items(sure) { row(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onLink(changed) }, enabled = changed.isNotEmpty()) {
+                val n = changed.count { it.ref != null }
+                Text(if (changed.isEmpty()) "Link" else if (n == 0) "Save" else if (n == 1) "Link 1 name" else "Link $n names")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    choosing?.let { i ->
+        fun set(ref: NoteRef?, note: Note?) {
+            rows = rows.toMutableList().also { it[i] = it[i].copy(ref = ref, note = note, found = if (ref == null) null else it[i].found) }
+            choosing = null
+        }
+        LinkDialog(vm, rows[i].entry.text, onPick = { ref, note -> set(ref, note) }, onNone = { set(null, null) }, onDismiss = { choosing = null })
     }
 }
 

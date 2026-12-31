@@ -22,6 +22,8 @@ object NoteCodec {
                 is Block.Wheel -> {
                     o.put("t", "w")
                     if (b.items != null) o.put("e", JSONArray().apply { b.items.forEach { put(it) } })
+                    if (b.once) o.put("o", true)
+                    if (b.picked.isNotEmpty()) o.put("p", JSONArray().apply { b.picked.forEach { put(it) } })
                 }
                 is Block.Image -> {
                     o.put("t", "i").put("id", b.id).put("w", b.width).put("h", b.height)
@@ -60,7 +62,10 @@ object NoteCodec {
             val s = o.optString("s", "")
             out += when (o.optString("t")) {
                 "c" -> Block.Check(s, o.optBoolean("d", false), SpanOps.links(spansFrom(o.optJSONArray("m"), s.length)))
-                "w" -> Block.Wheel(o.optJSONArray("e")?.let { e -> (0 until e.length()).map { e.getString(it) } })
+                "w" -> Block.Wheel(
+                    o.optJSONArray("e")?.let { e -> (0 until e.length()).map { e.getString(it) } },
+                    o.optBoolean("o"), o.optJSONArray("p")?.let { e -> (0 until e.length()).map { e.getString(it) } }.orEmpty(),
+                )
                 "i" -> Block.Image(o.getString("id"), o.optInt("w"), o.optInt("h"), o.optString("k").ifEmpty { null })
                 else -> Block.Text(s, spansFrom(o.optJSONArray("m"), s.length))
             }

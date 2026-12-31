@@ -96,6 +96,9 @@ object NameLists {
         return if (upwards) out.reversed() else out
     }
 
+    /** What a list line ("1. Joe Root", "• Joe Root") holds, or null when [line] is none. */
+    fun itemText(line: String): String? = item.matchEntire(line)?.groups?.get(2)?.value
+
     /** Every list in the note. */
     fun all(blocks: List<Block>): List<List<Entry>> {
         val lines = down(blocks, 0).toList()

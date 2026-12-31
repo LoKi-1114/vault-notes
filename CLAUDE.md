@@ -342,7 +342,12 @@ changed on top of it:
   (`filterOn`); `EditorSession.filter` keeps it while a linked note is open.
 - **Random picker**: with a filter on it asks list or filter results (`PickFromDialog`, `wheelFilter`). Over 20 names, or one
   over 30 characters: a reel (`Reel`, `WheelMath.strip`) instead of the wheel.
-- 173 JVM tests pass; emulator-tested. NOT tested on a device: the filter in private notes.
+- **Links**: nothing is linked before the user has checked it (`ReviewLinksDialog`: unsure names on top, tap a row to choose by
+  hand). Other word order and same-sounding spellings link by themselves (`NameSounds`: "Kholi Virat" = "Virat Kohli"); typos,
+  initials and half names are only suggested (`Match.Guess`), as Mandeep / Sandeep Singh are one letter apart. A name that is
+  only an entry of another note's list doesn't count as a match (`telling`).
+- **Picker**: "Don't pick the same name twice" = `Block.Wheel.once` + `picked` (saved in the note, "Start over" clears it).
+- 178 JVM tests pass; emulator-tested. NOT tested on a device: the filter and the link review in private notes.
 
 ## Pick up here
 000000000000. 0.3.3 is on GitHub release v0.3.3; the user updates the phone from there. Ask how it goes on the phone: linked

@@ -98,6 +98,9 @@ class EditorSession(val vault: Boolean, initial: Note, var lockKey: SecretKey?) 
     var filter: ListFilter.Choice? = null
 }
 
+/** What was found for a name: [match] null = it is linked already. [note] = the note it leads (or may lead) to. */
+class NameMatch(val match: NoteLinks.Match?, val note: Note?)
+
 /** A note to link to, with what its row shows for the search. */
 class LinkCandidate(val note: Note, val match: Search.CardMatch?)
 
@@ -1219,21 +1222,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val cache = if (s.vault) vaultSearchCache else publicSearchCache
         val sort = if (s.vault) prefs.value.vaultSort else prefs.value.sort
         return withContext(Dispatchers.Default) {
-            val shown = all.sortedFor(sort).searchFor(query, cache).take(60)
+            // First the notes called like that, also when the search wouldn't find that spelling.
+            val near = if (query.isBlank()) emptyList() else NoteLinks.Matcher(all, cache::get).near(query)
+            val shown = (near + all.sortedFor(sort).searchFor(query, cache)).distinctBy { it.id }.take(60)
             val marks = cardMatches(shown, query, cache)
             shown.map { LinkCandidate(it, marks[it.id]) }
         }.also { if (s.vault && !vaultOpen) vaultSearchCache.clear() }
     }
 
     /** What to link each of [names] to. Null for one whose link ([NoteRef]) still works. */
-    suspend fun matchNames(names: List<Pair<String, NoteRef?>>): List<NoteLinks.Match?> {
-        val s = editor ?: return names.map { null }
+    suspend fun matchNames(names: List<Pair<String, NoteRef?>>): List<NameMatch> {
+        val s = editor ?: return names.map { NameMatch(NoteLinks.Match.None, null) }
         val all = linkable(s)
         val cache = if (s.vault) vaultSearchCache else publicSearchCache
         return withContext(Dispatchers.Default) {
+            val matcher = NoteLinks.Matcher(all, cache::get)
             names.map { (name, ref) ->
-                if (ref != null && NoteLinks.resolve(ref, name, all) != null) null
-                else NoteLinks.match(name, all, cache::get)
+                val now = ref?.let { NoteLinks.resolve(it, name, all) }
+                if (now != null) return@map NameMatch(null, now)
+                when (val m = matcher.match(name)) {
+                    is NoteLinks.Match.One -> NameMatch(m, all.firstOrNull { it.id == m.ref.id })
+                    NoteLinks.Match.None -> NameMatch(m, null)
+                    else -> NameMatch(m, matcher.near(name).singleOrNull()) // one likely note: name it
+                }
             }
         }.also { if (s.vault && !vaultOpen) vaultSearchCache.clear() }
     }

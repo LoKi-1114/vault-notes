@@ -22,7 +22,11 @@ sealed interface Block {
     data class Image(val id: String, val width: Int, val height: Int, val sketch: String? = null) : Block
 
     /** A random picker (spin wheel). [items] null = the names of the list next to it, as they are when it is used. */
-    data class Wheel(val items: List<String>? = null) : Block
+    data class Wheel(
+        val items: List<String>? = null,
+        /** Don't pick the same name twice; [picked] = who has been, in order. */
+        val once: Boolean = false, val picked: List<String> = emptyList(),
+    ) : Block
 }
 
 val Block.text: String

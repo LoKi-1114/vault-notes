@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -74,6 +77,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.WheelMath
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
@@ -82,7 +86,7 @@ data class WheelEntry(val text: String, val ref: NoteRef? = null)
 
 /** The random picker in the note: tap to open the wheel. */
 @Composable
-fun WheelCard(count: Int, ownEntries: Boolean, onClick: () -> Unit) {
+fun WheelCard(count: Int, ownEntries: Boolean, left: Int?, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick, color = scheme.secondaryContainer, shape = RoundedCornerShape(14.dp),
@@ -95,6 +99,8 @@ fun WheelCard(count: Int, ownEntries: Boolean, onClick: () -> Unit) {
                 Text(
                     when {
                         count == 0 -> "Nothing to pick from yet. Tap to add names"
+                        left == 0 -> "All $count have been picked. Tap to start over"
+                        left != null && left < count -> "$left of $count left. Tap to spin"
                         ownEntries -> "$count of your own entries. Tap to spin"
                         else -> "$count from the list. Tap to spin"
                     },
@@ -119,41 +125,56 @@ fun WheelDialog(
     entries: List<WheelEntry>, own: Boolean, listSize: Int,
     /** Set when the names are the filter's results ("Cricket + 30s"): then there is nothing to change or remove. */
     filter: String? = null,
+    /** Don't pick the same name twice; [picked] = who has been. */
+    once: Boolean, picked: List<String>, onOnce: (Boolean) -> Unit, onPicked: (List<String>) -> Unit,
     onItems: (List<String>?) -> Unit, onOpen: (WheelEntry) -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(entries.isEmpty()) }
     var text by remember { mutableStateOf(entries.joinToString("\n") { it.text }) }
-    var picked by remember(entries) { mutableStateOf<WheelEntry?>(null) }
+    var winner by remember(entries) { mutableStateOf<WheelEntry?>(null) }
+    // What is on the wheel. A picked name stays there until the next spin.
+    var pool by remember(entries, once) { mutableStateOf(if (once) WheelMath.left(entries, picked) { it.text } else entries) }
+    val left = if (once) WheelMath.left(entries, picked) { it.text } else entries
+    val canSpin = entries.size >= 2 && left.isNotEmpty()
     var spinning by remember { mutableStateOf(false) }
     val angle = remember { Animatable(0f) }
     val reel = remember(entries) { !WheelMath.fitsWheel(entries.map { it.text }) }
-    var strip by remember(entries) { mutableStateOf<List<Int>>(if (entries.isEmpty()) emptyList() else List(REEL_ROWS) { it % entries.size }) }
+    var strip by remember(entries) { mutableStateOf<List<Int>>(if (pool.isEmpty()) emptyList() else List(REEL_ROWS) { it % pool.size }) }
     val roll = remember(entries) { Animatable(0f) }
     val random = remember { SecureRandom() }
 
     fun spin() {
-        if (spinning || entries.size < 2) return
+        if (spinning || !canSpin) return
         spinning = true
-        picked = null
+        winner = null
+        val before = pool
+        val next = left
+        pool = next
         // The winner is drawn first, every entry with the same chance; the wheel then turns to it.
-        val index = random.nextInt(entries.size)
+        val index = random.nextInt(next.size)
         val easing = CubicBezierEasing(.12f, .7f, .1f, 1f)
-        scope.launch {
+        // At once, not a frame later: the reel's rows and the names they stand for change together.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 if (reel) {
                     // Only a few dozen names roll past, however many there are.
                     val from = roll.value.toInt()
-                    strip = WheelMath.strip(strip.subList(from, from + REEL_ROWS), index, entries.size, rows = 45, after = REEL_ROWS / 2) { random.nextInt(it) }
+                    val shown = List(REEL_ROWS) { r ->
+                        val e = strip.getOrNull(from + r)?.let { before.getOrNull(it) }
+                        next.indexOf(e).takeIf { it >= 0 } ?: random.nextInt(next.size)
+                    }
+                    strip = WheelMath.strip(shown, index, next.size, rows = 45, after = REEL_ROWS / 2) { random.nextInt(it) }
                     roll.snapTo(0f)
                     roll.animateTo((strip.size - REEL_ROWS).toFloat(), tween(3600, easing = easing))
                 } else {
-                    val stop = WheelMath.stopAngle(angle.value, index, entries.size, turns = 5, offset = random.nextFloat() * 0.8f - 0.4f)
+                    val stop = WheelMath.stopAngle(angle.value, index, next.size, turns = 5, offset = random.nextFloat() * 0.8f - 0.4f)
                     angle.animateTo(stop, tween(4200, easing = easing))
                     angle.snapTo(stop % 360f)
                 }
-                picked = entries[index]
+                winner = next[index]
+                if (once) onPicked(picked + next[index].text)
             } finally {
                 spinning = false
             }
@@ -208,28 +229,54 @@ fun WheelDialog(
                         ) { Text("Save") }
                     }
                 } else {
-                    if (reel) Reel(entries, strip, { roll.value }, picked != null, Modifier.padding(top = 16.dp).clickable(enabled = !spinning) { spin() })
+                    if (reel) Reel(pool, strip, { roll.value }, winner != null, Modifier.padding(top = 16.dp).clickable(enabled = !spinning) { spin() })
                     else Box(Modifier.padding(top = 12.dp).widthIn(max = 340.dp).fillMaxWidth().aspectRatio(1f)) {
-                        Wheel(entries, Modifier.fillMaxSize().padding(top = 10.dp).graphicsLayer { rotationZ = angle.value }.clip(androidx.compose.foundation.shape.CircleShape).clickable(enabled = !spinning) { spin() })
+                        Wheel(pool, Modifier.fillMaxSize().padding(top = 10.dp).graphicsLayer { rotationZ = angle.value }.clip(androidx.compose.foundation.shape.CircleShape).clickable(enabled = !spinning) { spin() })
                         val pointer = scheme.primary
                         Canvas(Modifier.size(26.dp).align(Alignment.TopCenter)) {
                             drawPath(Path().apply { moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width / 2, size.height); close() }, pointer)
                         }
                     }
                     Text(
-                        picked?.text ?: if (spinning) "…" else if (entries.size < 2) "Add at least two names" else "Tap Spin",
-                        style = if ((picked?.text?.length ?: 0) > 60) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
-                        fontWeight = if (picked != null) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (picked != null) scheme.primary else scheme.onSurfaceVariant,
+                        winner?.text ?: if (spinning) "…" else if (entries.size < 2) "Add at least two names" else if (left.isEmpty()) "Everyone has been picked" else "Tap Spin",
+                        style = if ((winner?.text?.length ?: 0) > 60) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                        fontWeight = if (winner != null) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (winner != null) scheme.primary else scheme.onSurfaceVariant,
                         textAlign = TextAlign.Center, maxLines = 12, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     Row {
-                        picked?.takeIf { it.ref != null }?.let { p ->
+                        winner?.takeIf { it.ref != null }?.let { p ->
                             OutlinedButton(onClick = { onOpen(p) }) { Text("Open note") }
                             Spacer(Modifier.width(12.dp))
                         }
-                        Button(onClick = { spin() }, enabled = !spinning && entries.size >= 2) { Text(if (picked == null) "Spin" else "Spin again") }
+                        Button(onClick = { spin() }, enabled = !spinning && canSpin) { Text(if (winner == null) "Spin" else "Spin again") }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(12.dp))
+                            .toggleable(once, enabled = !spinning, role = Role.Switch) { onOnce(it) }.heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Don't pick the same name twice", Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                        Switch(once, onCheckedChange = null, enabled = !spinning)
+                    }
+                    if (once && picked.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${left.size} of ${entries.size} left", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                            TextButton(
+                                onClick = {
+                                    winner = null
+                                    pool = entries
+                                    if (strip.isEmpty()) strip = List(REEL_ROWS) { it % entries.size }
+                                    onPicked(emptyList())
+                                },
+                                enabled = !spinning,
+                            ) { Text("Start over") }
+                        }
+                        Text(
+                            picked.withIndex().joinToString("   ") { (i, n) -> "${i + 1}. $n" }, Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -250,7 +297,7 @@ private fun Reel(entries: List<WheelEntry>, strip: List<Int>, at: () -> Float, d
         Box(Modifier.align(Alignment.Center).fillMaxWidth().height(reelRow).background(if (done) scheme.primaryContainer else scheme.secondaryContainer))
         for (row in top..(top + REEL_ROWS).coerceAtMost(strip.lastIndex)) key(row) {
             Text(
-                entries[strip[row]].text, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface,
+                entries.getOrNull(strip[row])?.text.orEmpty(), style = MaterialTheme.typography.titleMedium, color = scheme.onSurface,
                 textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().height(reelRow).graphicsLayer {
                     val y = row - at()

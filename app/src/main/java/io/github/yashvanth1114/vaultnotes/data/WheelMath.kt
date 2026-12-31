@@ -12,6 +12,13 @@ object WheelMath {
     /** Whether [entries] are readable on a wheel. */
     fun fitsWheel(entries: List<String>): Boolean = entries.size <= 20 && entries.all { it.length <= 30 }
 
+    /** Names of [all] that [picked] doesn't have yet (case, accents and punctuation don't matter). */
+    fun <T> left(all: List<T>, picked: List<String>, name: (T) -> String): List<T> {
+        if (picked.isEmpty()) return all
+        val gone = picked.mapTo(HashSet()) { Search.fold(it).text.trim() }
+        return all.filter { Search.fold(name(it)).text.trim() !in gone }
+    }
+
     /**
      * What rolls past on the reel (indexes of the [n] entries): it starts with the rows that are on screen ([shown]), goes
      * on with random ones and ends with [winner] and [after] more rows below it. The same name never comes twice in a row.

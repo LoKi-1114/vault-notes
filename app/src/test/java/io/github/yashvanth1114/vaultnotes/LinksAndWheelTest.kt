@@ -151,7 +151,6 @@ class LinksAndWheelTest {
         assertEquals(NoteLinks.Match.Ask, NoteLinks.match("Joe Root", list))
         assertEquals(NoteLinks.Match.Ask, NoteLinks.match("Pelé", list))
         assertEquals(NoteLinks.Match.None, NoteLinks.match("Rodri", list))
-        assertEquals(NoteLinks.Match.None, NoteLinks.match("Virat Kohly", list)) // no guessing at typos
         // One note, several places: the heading wins.
         val m = NoteLinks.match("Pelé", list.filter { it.id == 5L }) as NoteLinks.Match.One
         val at = NoteLinks.locate(m.ref, "Pelé", "Players", list[4].blocks)!!
@@ -160,6 +159,74 @@ class LinksAndWheelTest {
 
     @Test fun shortNamesDontMatchInsideOtherWords() {
         assertEquals(NoteLinks.Match.None, NoteLinks.match("Rodri", listOf(note(1, "Rodrigo"))))
+    }
+
+    @Test fun pickedNamesAreLeftOut() {
+        var picked = emptyList<String>()
+        val r = kotlin.random.Random(4)
+        while (true) { val left = WheelMath.left(cricket, picked) { it }; if (left.isEmpty()) break; picked = picked + left.random(r) }
+        assertEquals(cricket.sorted(), picked.sorted()) // everyone once
+        assertEquals(listOf("B"), WheelMath.left(listOf("Pelé", "B", "pele"), listOf("Pele", "gone")) { it })
+        assertEquals(listOf("a", "a"), WheelMath.left(listOf("a", "a"), emptyList()) { it })
+    }
+
+    @Test fun namesSpelledDifferentlyAreLinked() {
+        fun m(name: String, vararg n: Note) = NoteLinks.match(name, n.toList())
+        val other = note(50, "Sachin Tendulkar", "born in Mumbai")
+        for (t in listOf("virat kohli", "Koli Virat", "Kholi Virat", "Kohli, Virat", "VIRAT KOHLI", "Virat Kholi", "Virat Kohly", "Viraat Kohlli", "Kohli Virat"))
+            assertEquals(t, NoteLinks.Match.One(NoteRef(1, 1000, null, NoteRef.TOP)), m("Virat Kohli", note(1, t), other))
+        // and the other way round, and inside a longer title
+        assertEquals(NoteLinks.Match.One(NoteRef(1, 1000, null, NoteRef.TOP)), m("Kholi Virat", note(1, "Virat Kohli"), other))
+        assertEquals(NoteLinks.Match.One(NoteRef(1, 1000, null, NoteRef.TOP)), m("Virat Kohli", note(1, "Koli Virat stats 2024"), other))
+        // The exact title wins; two other spellings: ask.
+        assertEquals(NoteLinks.Match.One(NoteRef(2, 2000, null, NoteRef.TOP)), m("Virat Kohli", note(1, "Koli Virat"), note(2, "Virat Kohli")))
+        assertEquals(NoteLinks.Match.Ask, m("Virat Kohli", note(1, "Koli Virat"), note(2, "Kholi Virat")))
+        assertTrue(NoteLinks.sameName("Virat Kohli", "Kholi Virat"))
+    }
+
+    @Test fun onlyCloseTitlesAreAsked() {
+        fun m(name: String, vararg n: Note) = NoteLinks.match(name, n.toList())
+        for ((name, title) in listOf("Virat Kohli" to "Virat Kohkli", "Virat Kohli" to "V. Kohli", "Virat Kohli" to "Kohli", "Mandeep Singh" to "Sandeep Singh", "Shah" to "Saha", "Mohamed Salah" to "Muhammad Salah"))
+            assertEquals("$name / $title", NoteLinks.Match.Guess, m(name, note(1, title)))
+        for ((name, title) in listOf("Harmanpreet Singh" to "Harmanpreet Kaur", "Rani Rampal" to "Rana Ramlal", "Player 12" to "Player 21", "Player 1" to "Player 11", "Joe Root" to "Joe", "Rodri" to "Rodrigo", "Pat Cummins" to "Shopping", "Virat Kohli" to ""))
+            assertEquals("$name / $title", NoteLinks.Match.None, m(name, note(1, title)))
+        // A mention elsewhere doesn't beat a note that may be about him.
+        assertEquals(NoteLinks.Match.Ask, m("Virat Kohli", note(1, "Virat Kohkli"), note(2, "Captains", "Virat Kohli led well")))
+        assertEquals(listOf(4L, 3L, 1L), NoteLinks.Matcher(listOf(note(1, "Virat Kohkli"), note(2, "Captains", "Virat Kohli"), note(3, "Koli Virat"), note(4, "Virat Kohli"))).near("Virat Kohli").map { it.id })
+    }
+
+    @Test fun otherSpellingInTheText() {
+        val text = "Batsmen\nKoli, Virat: captain\nRoot"
+        val n = note(1, "India", text)
+        val m = NoteLinks.match("Virat Kohli", listOf(n, note(2, "x", "Virat plays. Koli"))) as NoteLinks.Match.One
+        val at = NoteLinks.locate(m.ref, "Virat Kohli", "India", n.blocks)!!
+        assertEquals("Koli, Virat", text.substring(at.range.first, at.range.last + 1))
+        // Being on another list says nothing about him; a line about him in the same note does.
+        assertEquals(NoteLinks.Match.None, NoteLinks.match("Joe Root", listOf(note(4, "30s", "1. Joe Root\n2. Virat Kohli"), note(5, "Men", "- Root, Joe"), Note(id = 6, title = "x", blocks = listOf(Block.Check("Joe Root"))))))
+        val both = note(4, "30s", "1. Joe Root\n2. Virat Kohli\n\nJoe Root bats at 4")
+        val b = NoteLinks.match("Joe Root", listOf(both, note(5, "Men", "- Joe Root"))) as NoteLinks.Match.One
+        assertEquals(both.plainText.lastIndexOf("Joe Root"), NoteLinks.locate(b.ref, "Joe Root", "30s", both.blocks)!!.range.first)
+        // the whole cricket list against a list with its names turned round: each finds its own line
+        val turned = cricket.joinToString("\n") { it.split(' ').reversed().joinToString(" ") }
+        val big = note(3, "Reversed", turned)
+        for (c in cricket) {
+            val r = NoteLinks.match(c, listOf(big)) as NoteLinks.Match.One
+            val h = NoteLinks.locate(r.ref, c, "Reversed", big.blocks)!!
+            assertEquals(c.split(' ').toSet(), turned.substring(h.range.first, h.range.last + 1).split(' ').toSet())
+        }
+        // no two of them are taken for one another
+        for (a in cricket) for (b in cricket) if (a != b) assertEquals("$a / $b", NoteLinks.Match.None, NoteLinks.match(a, listOf(note(1, b))))
+    }
+
+    @Test fun linkingManyNamesIsQuick() {
+        val filler = (1..4000).joinToString("\n") { "line $it about market window story river" }
+        val notes = List(30) { note(it + 1L, "Note $it", filler) }
+        val start = System.nanoTime()
+        val m = NoteLinks.Matcher(notes)
+        cricket.forEach { assertEquals(NoteLinks.Match.None, m.match(it)) }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        println("20 names in 30 notes of ${filler.length} characters: $ms ms")
+        assertTrue("$ms ms", ms < 15_000)
     }
 
     @Test fun linkFindsItsPlaceAfterTheNoteChanged() {
@@ -184,7 +251,7 @@ class LinksAndWheelTest {
     @Test fun linksAndWheelsAreSaved() {
         val blocks = listOf(
             Block.Text("1. Joe Root", listOf(Span(3, 11, Style.BOLD), Span(3, 11, Style.LINK, ref))),
-            Block.Wheel(), Block.Wheel(listOf("a", "b")),
+            Block.Wheel(), Block.Wheel(listOf("a", "b")), Block.Wheel(null, true), Block.Wheel(listOf("a", "b"), true, listOf("b", "é")),
             Block.Check("Pelé", true, listOf(Span(0, 4, Style.LINK, NoteRef(1, 2, null, NoteRef.TOP)))),
         )
         assertEquals(blocks, NoteCodec.blocksFromJson(NoteCodec.blocksToJson(blocks)))

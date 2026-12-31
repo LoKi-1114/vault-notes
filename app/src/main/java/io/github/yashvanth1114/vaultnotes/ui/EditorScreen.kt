@@ -171,6 +171,7 @@ import io.github.yashvanth1114.vaultnotes.data.Span
 import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
 import io.github.yashvanth1114.vaultnotes.data.TextParts
+import io.github.yashvanth1114.vaultnotes.data.WheelMath
 import io.github.yashvanth1114.vaultnotes.ui.theme.LocalDark
 import io.github.yashvanth1114.vaultnotes.ui.theme.noteBackground
 import io.github.yashvanth1114.vaultnotes.share.TextFormats
@@ -481,8 +482,6 @@ fun EditorScreen(vm: AppViewModel) {
     key(session) { Editor(vm, session) }
 }
 
-/** A name in the list that needs an answer: several notes fit. */
-private class LinkQuestion(val entry: NameLists.Entry)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -536,10 +535,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     var linkMenu by remember { mutableStateOf(false) }
     var chooseLists by remember { mutableStateOf<List<ListChoice>?>(null) }
     var linkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
-    var questions by remember { mutableStateOf<List<LinkQuestion>>(emptyList()) }
-    var questionCount by remember { mutableIntStateOf(0) }
-    var linkedCount by remember { mutableIntStateOf(0) }
-    var notFound by remember { mutableStateOf<List<String>>(emptyList()) }
+    var review by remember { mutableStateOf<List<LinkRow>?>(null) } // links to check before they are made
     var missing by remember { mutableStateOf<NameLists.Entry?>(null) }
     var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
     // Filter by lists: on = the names that fit are marked, with the same bar and arrows as "Find in note".
@@ -597,20 +593,16 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         return NameLists.all(model).map { ListChoice(it, NameLists.heading(model, it), it == here) }
     }
 
-    fun linkSummary() {
-        val missed = if (notFound.isEmpty()) "" else "No note found for ${notFound.take(3).joinToString(", ")}" +
-            if (notFound.size > 3) " and ${notFound.size - 3} more" else ""
-        val linked = when (linkedCount) { 0 -> ""; 1 -> "1 name linked"; else -> "$linkedCount names linked" }
-        vm.tell(listOf(linked, missed).filter { it.isNotEmpty() }.joinToString(". ").ifEmpty { "Nothing new to link" })
-    }
-
+    /** Looks for the notes of all names in [list]; nothing is linked before the owner has checked them ([ReviewLinksDialog]). */
     fun linkList(list: List<NameLists.Entry>) {
         scope.launch {
             val refs = list.map { e -> SpanOps.links(state.blocks[e.block].spans).firstOrNull { it.start < e.end && it.end > e.start }?.ref }
             var entries = list
             var found = vm.matchNames(list.mapIndexed { i, e -> e.text to refs[i] })
-            // "Virat Kohli - batsman": nothing by that name, so try the part before the remark.
-            val shorter = list.indices.filter { found[it] == NoteLinks.Match.None && NameLists.shortName(list[it].text) != null }
+            // "Virat Kohli - batsman": nothing (sure) by that name, so try the part before the remark.
+            val shorter = list.indices.filter {
+                (found[it].match == NoteLinks.Match.None || found[it].match == NoteLinks.Match.Guess) && NameLists.shortName(list[it].text) != null
+            }
             if (shorter.isNotEmpty()) {
                 entries = list.mapIndexed { i, e ->
                     if (i !in shorter) e else NameLists.shortName(e.text)!!.let { e.copy(end = e.start + it.length, text = it) }
@@ -618,21 +610,13 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 val again = vm.matchNames(shorter.map { entries[it].text to null })
                 found = found.toMutableList().also { f -> shorter.forEachIndexed { k, i -> f[i] = again[k] } }
             }
-            linkedCount = 0
-            entries.forEachIndexed { i, e -> (found[i] as? NoteLinks.Match.One)?.let { setLink(e, it.ref); linkedCount++ } }
-            notFound = entries.filterIndexed { i, _ -> found[i] == NoteLinks.Match.None }.map { it.text }
-            questions = entries.filterIndexed { i, _ -> found[i] == NoteLinks.Match.Ask }.map { LinkQuestion(it) }
-            questionCount = questions.size
-            if (linkedCount > 0) push(true)
-            if (questions.isEmpty()) linkSummary()
+            review = entries.mapIndexed { i, e ->
+                val m = found[i]
+                // A link whose note is gone counts as no link.
+                val now = refs[i].takeIf { m.match == null }
+                LinkRow(e, m.match, now, (m.match as? NoteLinks.Match.One)?.ref ?: now, m.note)
+            }
         }
-    }
-
-    fun answer(ref: NoteRef?) {
-        val q = questions.firstOrNull() ?: return
-        if (ref != null) { setLink(q.entry, ref); linkedCount++; push(true) }
-        questions = questions.drop(1)
-        if (questions.isEmpty()) linkSummary()
     }
 
     fun addWheel() {
@@ -1179,9 +1163,12 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         b.source is Block.Image -> ImageBlockView(vm, b.source) { viewing = index }
                         b.source is Block.Wheel -> {
                             val count by remember(b, index) {
-                                derivedStateOf { b.source.items?.size ?: NameLists.near(state.model(), index).size }
+                                derivedStateOf {
+                                    val names = b.source.items ?: NameLists.near(state.model(), index).map { it.text }
+                                    names.size to if (b.source.once) WheelMath.left(names, b.source.picked) { it }.size else null
+                                }
                             }
-                            WheelCard(count, b.source.items != null) { wheelAt = b.key; wheelFilter = if (filterOn) null else false }
+                            WheelCard(count.first, b.source.items != null, count.second) { wheelAt = b.key; wheelFilter = if (filterOn) null else false }
                         }
                         b.isCheck -> CheckRow(state, index, b, bodyStyle, marksFor(index), { l -> tapLink(b, l) }) { s -> push(s) }
                         else -> TextBlock(
@@ -1215,7 +1202,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     }
 
     linkFor?.let { e ->
-        LinkDialog(vm, e.text, onPick = { ref -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
+        LinkDialog(vm, e.text, onPick = { ref, _ -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
     }
     if (filterSheet) filter?.let { f ->
         FilterSheet(
@@ -1234,10 +1221,17 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     chooseLists?.let { l ->
         ChooseListsDialog(l, onLink = { chooseLists = null; linkList(it) }, onDismiss = { chooseLists = null })
     }
-    questions.firstOrNull()?.let { q ->
-        LinkDialog(
-            vm, q.entry.text, progress = "Several notes fit · ${questionCount - questions.size + 1} of $questionCount",
-            onPick = { answer(it) }, onSkip = { answer(null) }, onDismiss = { questions = emptyList(); linkSummary() },
+    review?.let { r ->
+        ReviewLinksDialog(
+            vm, r,
+            onLink = { rows ->
+                review = null
+                rows.forEach { setLink(it.entry, it.ref) }
+                push(true)
+                val n = rows.count { it.ref != null }
+                vm.tell(if (n == 0) "Links removed" else if (n == 1) "1 name linked" else "$n names linked")
+            },
+            onDismiss = { review = null },
         )
     }
     missing?.let { e ->
@@ -1254,8 +1248,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         if (wheel == null) wheelAt = null
         else {
             val list = NameLists.near(state.model(), index)
-            fun change(items: List<String>?) {
-                val changed = Block.Wheel(items)
+            fun change(changed: Block.Wheel) {
                 val blocks = state.model().toMutableList().also { it[index] = changed }
                 state.load(blocks, null, 0)
                 state.focused = -1
@@ -1280,6 +1273,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 WheelDialog(
                     entries = remember(found) { found.map { (e, ref) -> WheelEntry(e.text, ref) } },
                     own = false, listSize = found.size, filter = f.label(filterChoice),
+                    once = wheel.once, picked = wheel.picked, onOnce = { change(wheel.copy(once = it)) }, onPicked = { change(wheel.copy(picked = it)) },
                     onItems = {},
                     onOpen = { w ->
                         wheelAt = null
@@ -1293,7 +1287,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 },
                 own = wheel.items != null,
                 listSize = list.size,
-                onItems = { change(it) },
+                once = wheel.once, picked = wheel.picked, onOnce = { change(wheel.copy(once = it)) }, onPicked = { change(wheel.copy(picked = it)) },
+                onItems = { change(wheel.copy(items = it)) },
                 onOpen = { w ->
                     wheelAt = null
                     list.firstOrNull { it.text == w.text }?.let { e -> w.ref?.let { openLink(e, it) } }
