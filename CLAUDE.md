@@ -328,6 +328,9 @@ changed on top of it:
   `sortedNotes` keeps the read list between letters (`refresh(widget = true)` drops it); search waits 80 ms (was 150).
   Emulator, same notes, 0.3.1 → 0.3.2: typing in 100k characters p50 101 → 17 ms, late frames 77% → 10%; 20k 32 → 17 ms;
   CPU for one search 1.8-2.6 s → 0.8-1.0 s, same matches. 164 JVM tests pass (`LongNoteTest`).
+- **0.3.3, "Copy all text"** in the editor's More menu (`copyAll`, `TextFormats.styled`): title + text with styles and links,
+  marked sensitive for private / locked notes. The EMULATOR shares its clipboard with the PC and turns every clip into plain
+  text within milliseconds, so styles and links can't be pasted there; read back right after copying they were all there.
 
 ## Pick up here
 00000000000. Give the user 0.2.9 (Downloads/VaultNotes-0.2.9.apk); ask whether search typing feels instant on the phone.

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Casino
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.BorderColor
@@ -170,6 +171,7 @@ import io.github.yashvanth1114.vaultnotes.data.Style
 import io.github.yashvanth1114.vaultnotes.data.TextParts
 import io.github.yashvanth1114.vaultnotes.ui.theme.LocalDark
 import io.github.yashvanth1114.vaultnotes.ui.theme.noteBackground
+import io.github.yashvanth1114.vaultnotes.share.TextFormats
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -883,6 +885,19 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                             leadingIcon = { Icon(if (session.vault) Icons.Outlined.Unarchive else Icons.Outlined.Shield, null) },
                             onClick = { menu = false; push(); vm.moveEditorNote() },
                         )
+                        DropdownMenuItem(
+                            text = { Text("Copy all text") },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                            enabled = !note.isBlank,
+                            onClick = {
+                                menu = false
+                                val whole = session.note.copy(title = state.title.text, blocks = state.saved())
+                                val copied = copyAll(ctx, whole, hidden = session.vault || note.locked)
+                                // Android 13+ shows its own "copied" message.
+                                if (!copied) vm.tell("This note is too long to copy. Share it as a file instead.")
+                                else if (Build.VERSION.SDK_INT < 33) vm.tell("Text copied")
+                            },
+                        )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Delete", color = scheme.error) },
@@ -1453,6 +1468,21 @@ private class StyledClipboard(private val base: Clipboard, private val state: Ed
         )
         base.setClipEntry(ClipEntry(rich))
     }
+}
+
+/**
+ * Puts the whole note on the clipboard, with its styles if they fit (Android refuses clips of about 1 MB).
+ * [hidden]: the "copied" preview of Android 13+ doesn't show the text. False = too long.
+ */
+private fun copyAll(ctx: android.content.Context, note: Note, hidden: Boolean): Boolean {
+    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+    val (text, spans) = TextFormats.styled(note)
+    fun put(clip: ClipData) = runCatching {
+        if (hidden) clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        cm.setPrimaryClip(clip)
+    }.isSuccess
+    return (spans.isNotEmpty() && put(ClipData.newHtmlText("Note text", RichText.toSpanned(text, spans), RichText.toHtml(text, spans)))) ||
+        put(ClipData.newPlainText("Note text", text))
 }
 
 private fun styledOf(data: ClipData): RichText.Styled? =

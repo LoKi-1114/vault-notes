@@ -3,6 +3,7 @@ package io.github.yashvanth1114.vaultnotes.share
 import io.github.yashvanth1114.vaultnotes.data.Block
 import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.Span
+import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
 import java.util.Base64
 
@@ -30,18 +31,25 @@ object TextFormats {
         }
     }
 
-    fun plain(note: Note): String = buildString {
-        if (note.title.isNotBlank()) append(note.title.trim()).append("\n\n")
-        forSharing(note).blocks.forEachIndexed { i, b ->
-            if (i > 0) append('\n')
-            when (b) {
-                is Block.Text -> append(b.text)
-                is Block.Check -> append(if (b.done) "☑ " else "☐ ").append(b.text)
-                is Block.Image -> append(if (b.sketch != null) "[Drawing]" else "[Picture]")
-                is Block.Wheel -> Unit
+    fun plain(note: Note): String = styled(note).first
+
+    /** The whole note as one text with its styles and links (for "Copy all text"). */
+    fun styled(note: Note): Pair<String, List<Span>> {
+        val spans = ArrayList<Span>()
+        val text = buildString {
+            if (note.title.isNotBlank()) append(note.title.trim()).append("\n\n")
+            forSharing(note).blocks.forEachIndexed { i, b ->
+                if (i > 0) append('\n')
+                when (b) {
+                    is Block.Text -> { spans += SpanOps.shift(b.spans, length); append(b.text) }
+                    is Block.Check -> { append(if (b.done) "☑ " else "☐ "); spans += SpanOps.shift(b.links, length); append(b.text) }
+                    is Block.Image -> append(if (b.sketch != null) "[Drawing]" else "[Picture]")
+                    is Block.Wheel -> Unit
+                }
             }
-        }
-    }.trimEnd()
+        }.trimEnd()
+        return text to SpanOps.clean(spans, text.length)
+    }
 
     fun markdown(note: Note): String = buildString {
         if (note.title.isNotBlank()) append("# ").append(note.title.trim()).append("\n\n")

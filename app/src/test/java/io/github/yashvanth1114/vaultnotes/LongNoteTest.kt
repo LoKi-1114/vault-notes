@@ -12,6 +12,7 @@ import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
 import io.github.yashvanth1114.vaultnotes.data.TextParts
 import io.github.yashvanth1114.vaultnotes.data.searchFor
+import io.github.yashvanth1114.vaultnotes.share.TextFormats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -90,6 +91,25 @@ class LongNoteTest {
     @Test fun textLengthIsThatOfThePlainText() {
         for (b in listOf(emptyList(), listOf(Block.Text("")), listOf(Block.Text("ab"), Block.Wheel(), Block.Check("c")), listOf(Block.Wheel())))
             assertEquals(Note(blocks = b).plainText.length, Note(blocks = b).textLength)
+    }
+
+    @Test fun copyingAllTextKeepsWordsStylesAndLinks() {
+        val t = text(Random(4), 30_000)
+        val ref = NoteRef(7, 8)
+        val note = Note(title = " Title ", blocks = listOf(
+            Block.Text(t, listOf(Span(10, 20, Style.BOLD), Span(20_000, 20_050, Style.LINK, ref))),
+            Block.Check("Joe Root", done = true, links = listOf(Span(0, 8, Style.LINK, ref))),
+            Block.Wheel(), Block.Image("x", 1, 1), Block.Text("end  \n\n", listOf(Span(0, 6, Style.ITALIC))),
+        ))
+        val (all, spans) = TextFormats.styled(note)
+        assertEquals("Title\n\n$t\n☑ Joe Root\n[Picture]\nend", all)
+        assertEquals(
+            setOf(Style.BOLD to t.substring(10, 20), Style.LINK to t.substring(20_000, 20_050), Style.LINK to "Joe Root", Style.ITALIC to "end"),
+            spans.map { it.style to all.substring(it.start, it.end) }.toSet(),
+        )
+        // The editor's parts give the same as the saved note.
+        assertEquals(all to spans, TextFormats.styled(note.copy(blocks = TextParts.join(TextParts.split(note.blocks).blocks))))
+        assertEquals("" to emptyList<Span>(), TextFormats.styled(Note()))
     }
 
     // ---- links: the same as looking at the whole text at once
