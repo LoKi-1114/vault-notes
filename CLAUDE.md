@@ -385,6 +385,7 @@ changed on top of it:
   also cuts at "[", "{", " -", " = ", " / " and " | " (filter, links, parts). Picker and filter show names as before. JVM tests only.
 
 ## Pick up here
+0000000000000000. 0.5.1 is on GitHub release v0.5.1 (local clone deleted again, user's request). Ask about it together with the 0.5.0 points below.
 000000000000000. 0.5.0 is on GitHub release v0.5.0; the local clone was deleted again (user's request, see Session 13 for setting it up). Ask how it goes on the phone: private page in the phone's own Brave, names opening their part of a note, "Delete text in all notes", typing in long notes with names on. Firefox is untested.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
     and about the 0.4.0 points below.
