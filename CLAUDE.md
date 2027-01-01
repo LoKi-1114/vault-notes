@@ -349,7 +349,16 @@ changed on top of it:
 - **Picker**: "Don't pick the same name twice" = `Block.Wheel.once` + `picked` (saved in the note, "Start over" clears it).
 - 178 JVM tests pass; emulator-tested. NOT tested on a device: the filter and the link review in private notes.
 
+## Session 15 (2027-01-01) — version 0.4.1 (code 17): exclude lists in the filter
+- User's example: men in their 30s, but no Indians. `ListFilter.Choice.excluded`; section "Exclude" in `FilterSheet`, shown once a
+  list is ticked. `excludable()` offers only lists that share names with the result, with how many each takes away ("Indian (−2)").
+  Works with Match all / any and lists of other notes; label "Men + 30s, not Indian"; marks, arrows and picker follow.
+- 180 JVM tests pass; emulator-tested (update over 0.4.0, exclude, let back in, clear, other note's list, picker's choice).
+  NOT tested on a device: the filter in private notes.
+
 ## Pick up here
+00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
+    and about the 0.4.0 points below.
 0000000000000. 0.4.0 is on GitHub release v0.4.0; the local clone was deleted again (user's request, see Session 13 for setting it up).
     Ask how it goes on the phone: filter by lists, link review, picker without repeats, all of it in private notes too.
 000000000000. 0.3.3 is on GitHub release v0.3.3; the user updates the phone from there. Ask how it goes on the phone: linked

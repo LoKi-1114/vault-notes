@@ -96,6 +96,48 @@ class ListFilterTest {
         assertEquals("Cricket + 30s", f.label(c)); assertEquals("Cricket or 30s", f.label(c.copy(any = true)))
     }
 
+    @Test fun excludedListsTakeNamesAway() {
+        val f = ListFilter.of("", blocks)
+        fun key(name: String) = f.categories.first { it.name == name }.key
+        fun Choice.not(vararg t: String) = copy(excluded = t.map(::key).toSet())
+        fun find(c: Choice) = f.names(c).map { it.second }
+        val men30 = f.of(false, "Men", "30s")
+        // Men in their 30s, but no Indians. "Bumrah" and "JASPRIT BUMRAH - 32" are the Indian list's Jasprit Bumrah.
+        assertEquals(listOf("Virat Kohli", "Joe Root", "Jasprit Bumrah"), find(men30))
+        assertEquals(listOf("Joe Root"), find(men30.not("Indian")))
+        assertEquals("Men + 30s, not Indian", f.label(men30.not("Indian")))
+        // Marks, arrows and the picker use the same names.
+        assertEquals(1, f.stops(men30.not("Indian")).size); assertEquals(3, f.hits(men30.not("Indian")).size)
+        // Match any, several excluded, only excluded, nothing left.
+        assertEquals(listOf("Harmanpreet Kaur", "Harmanpreet Singh"), find(f.of(true, "Women", "Hockey").not("Indian")))
+        assertEquals("Hockey or Women, not Men or Indian", f.label(f.of(true, "Women", "Hockey").not("Men", "Indian"))) // in the note's order
+        assertEquals(listOf("Harmanpreet Kaur"), find(f.of(true, "Women", "Hockey").not("Indian", "Men")))
+        assertTrue("Joe Root" in find(Choice().not("Indian")) && "Virat Kohli" !in find(Choice().not("Indian")))
+        assertEquals("Not Indian", f.label(Choice().not("Indian")))
+        assertEquals(emptyList<String>(), find(men30.not("Cricket")))
+        // A list that is gone: an excluded one counts for nothing, a ticked one never becomes "all names".
+        assertEquals(find(men30), find(men30.copy(excluded = setOf("gone"))))
+        assertEquals(emptyList<String>(), find(Choice(setOf("gone")).not("Indian")))
+    }
+
+    @Test fun excludeOffersOnlyListsThatMatter() {
+        val f = ListFilter.of("", blocks)
+        fun offered(c: Choice) = f.excludable(c).map { it.first.name to it.second }
+        val men30 = f.of(false, "Men", "30s")
+        assertEquals(emptyList<Pair<String, Int>>(), offered(Choice()))
+        assertEquals(listOf("Cricket" to 3, "Indian" to 2), offered(men30)) // no Women, Hockey or 20s among them
+        val indian = f.categories.first { it.name == "Indian" }
+        val c = men30.copy(excluded = setOf(indian.key))
+        assertEquals(listOf("Cricket" to 1, "Indian" to 0), offered(c)) // the excluded one stays, to let it back in
+        // The numbers at the other lists count what is left.
+        assertEquals(1, f.count(f.categories.first { it.name == "Cricket" }, c)); assertEquals(0, f.count(indian, c))
+        assertEquals(2, f.count(f.categories.first { it.name == "Cricket" }, c.copy(any = true))) // Joe Root, Harmanpreet Kaur
+        for (x in f.categories) for (y in f.categories) if (x != y) Choice(setOf(x.key)).let { one ->
+            val n = f.excludable(one).firstOrNull { it.first == y }?.second ?: 0
+            assertEquals(f.matches(one).size - n, f.matches(one.copy(excluded = setOf(y.key))).size)
+        }
+    }
+
     @Test fun listsOfOtherNotes() {
         val cricket = listOf(Block.Text("1. Virat Kohli\n2. Shubman Gill\n3. Jasprit Bumrah"))
         val others = ListFilter.categories("30s", listOf(Block.Check("Bumrah"), Block.Check("Virat Kohli"), Block.Check("Lionel Messi"))) +
