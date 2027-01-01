@@ -13,7 +13,7 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.text.style.URLSpan
-import io.github.yashvanth1114.vaultnotes.data.NoteRef
+import io.github.yashvanth1114.vaultnotes.data.NoteCodec
 import io.github.yashvanth1114.vaultnotes.data.Span
 import io.github.yashvanth1114.vaultnotes.data.SpanOps
 import io.github.yashvanth1114.vaultnotes.data.Style
@@ -39,8 +39,8 @@ object RichText {
             if (s < 0 || e <= s) continue
             fun add(style: Style) { out += Span(s, e, style) }
             when (what) {
-                // A name linked to a note, copied inside Vault Notes (numbers only, other apps ignore it).
-                is Annotation -> if (what.key == LINK_KEY) NoteRef.decode(what.value.orEmpty())?.let { out += Span(s, e, Style.LINK, it) }
+                // A linked name, copied inside Vault Notes (other apps ignore it).
+                is Annotation -> if (what.key == LINK_KEY) NoteCodec.linkFrom(s, e, what.value.orEmpty())?.let { out += it }
                 is StyleSpan -> when (what.style) {
                     Typeface.BOLD -> add(Style.BOLD)
                     Typeface.ITALIC -> add(Style.ITALIC)
@@ -135,7 +135,7 @@ object RichText {
                 Style.STRIKE -> StrikethroughSpan()
                 Style.HIGHLIGHT -> BackgroundColorSpan(0xFFFFE866.toInt())
                 Style.BIG -> RelativeSizeSpan(1.35f)
-                Style.LINK -> Annotation(LINK_KEY, sp.ref?.encode() ?: continue)
+                Style.LINK -> Annotation(LINK_KEY, NoteCodec.linkCode(sp) ?: continue)
             }
             s.setSpan(what, a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }

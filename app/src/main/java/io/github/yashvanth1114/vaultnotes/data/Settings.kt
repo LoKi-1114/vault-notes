@@ -36,6 +36,10 @@ data class Prefs(
     val autoLockSeconds: Int = 30,
     /** Locked notes show "Locked note" in the list; their titles are encrypted too. */
     val hideLockedTitles: Boolean = false,
+    /** Package of the browser web links open in; null = the phone's default. */
+    val browser: String? = null,
+    /** Open them in a private (incognito) window of [browser]. */
+    val privateTabs: Boolean = false,
 )
 
 class Settings(context: Context) {
@@ -54,6 +58,8 @@ class Settings(context: Context) {
         vaultSort = enumOr(sp.getString("vaultSort", null), sort),
         autoLockSeconds = sp.getInt("autoLock", 30),
         hideLockedTitles = sp.getBoolean("hideLockedTitles", false),
+        browser = sp.getString("browser", null),
+        privateTabs = sp.getBoolean("privateTabs", false),
         )
     }
 
@@ -67,6 +73,8 @@ class Settings(context: Context) {
             .putString("vaultSort", p.vaultSort.name)
             .putInt("autoLock", p.autoLockSeconds)
             .putBoolean("hideLockedTitles", p.hideLockedTitles)
+            .putString("browser", p.browser)
+            .putBoolean("privateTabs", p.privateTabs)
             .apply()
         state.value = p
     }

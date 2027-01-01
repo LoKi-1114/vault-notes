@@ -29,6 +29,7 @@ import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteCodec
 import io.github.yashvanth1114.vaultnotes.data.ListFilter
 import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.WebNames
 import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.Prefs
 import io.github.yashvanth1114.vaultnotes.data.PublicStore
@@ -692,8 +693,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ================================================================ locked-note helpers
 
     private fun decryptLocked(stored: PublicStore.Stored, key: SecretKey): Note {
-        val (title, blocks) = NoteCodec.fromLockedPayload(Crypto.openText(key, stored.cipher!!))
-        return stored.note.copy(title = title ?: stored.note.title, blocks = blocks)
+        val (title, blocks, site) = NoteCodec.fromLockedPayload(Crypto.openText(key, stored.cipher!!))
+        return stored.note.copy(title = title ?: stored.note.title, blocks = blocks, site = site)
     }
 
     private fun saveLocked(note: Note, key: SecretKey): Long =
@@ -847,6 +848,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         vaultKey = null
         vaultOpen = false
+        WebNames.forget()
         vaultJob?.cancel()
         vaultList = ListView(emptyList(), emptyMap(), "")
         vaultAll = emptyList()
@@ -1163,7 +1165,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sameContent(a: Note, b: Note) =
         a.title == b.title && a.blocks == b.blocks && a.color == b.color && a.pinned == b.pinned &&
-            a.folder == b.folder && a.locked == b.locked && a.reminder == b.reminder
+            a.folder == b.folder && a.locked == b.locked && a.reminder == b.reminder && a.site == b.site
 
     fun closeEditor() {
         val s = editor ?: run { stack.remove(Screen.Editor); return }
@@ -1186,7 +1188,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             saveSession(s)
         }
-        if (!s.vault && s.lockKey != null) images.evictAll()
+        if (!s.vault && s.lockKey != null) { images.evictAll(); WebNames.forget() }
         s.lockKey = null
         refresh()
     }
@@ -1568,6 +1570,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stack.remove(Screen.Editor)
             viewModelScope.launch { saveSession(s); s.lockKey = null; refresh() }
             images.evictAll()
+            WebNames.forget()
         }
         // Locked notes waiting behind the open one (it was opened from a link in them).
         trail.filter { it.note.locked }.forEach { it.lockKey = null }

@@ -64,6 +64,8 @@ fun SettingsScreen(vm: AppViewModel) {
     val scheme = MaterialTheme.colorScheme
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var recoveryDialog by remember { mutableStateOf(0) } // 1 set, 2 change
+    var browserDialog by remember { mutableStateOf(false) }
+    if (browserDialog) BrowserDialog(vm) { browserDialog = false }
     var backupUri by remember { mutableStateOf<Uri?>(null) }
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { backupUri = it }
@@ -136,6 +138,17 @@ fun SettingsScreen(vm: AppViewModel) {
                     Text("Two columns of cards. Off: one note per row.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
                 Switch(prefs.grid, onCheckedChange = { g -> vm.updatePrefs { it.copy(grid = g) } })
+            }
+
+            Section("Web links")
+            Row(
+                Modifier.fillMaxWidth().clickable { browserDialog = true }.padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Open web links with")
+                    Text(browserLabel(prefs), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
             }
 
             Section("Never lose your notes")

@@ -37,17 +37,24 @@ object NoteCodec {
 
     private fun spansArray(spans: List<Span>) = JSONArray().apply {
         spans.forEach { sp ->
-            put(JSONArray().put(sp.start).put(sp.end).put(sp.style.code).apply { sp.ref?.let { put(it.encode()) } })
+            put(JSONArray().put(sp.start).put(sp.end).put(sp.style.code).apply { linkCode(sp)?.let { put(it) } })
         }
     }
+
+    /** Where a link leads, as text: the numbers of a note, or "w" + a web address or name. Null for other styles. */
+    fun linkCode(sp: Span): String? = sp.ref?.encode() ?: sp.web?.let { "w$it" }
+
+    /** The link [code] (see [linkCode]) on [start, end), or null when it can't be read. */
+    fun linkFrom(start: Int, end: Int, code: String): Span? =
+        if (code.startsWith("w")) Span(start, end, Style.LINK, web = code.drop(1)).takeIf { code.length > 1 }
+        else NoteRef.decode(code)?.let { Span(start, end, Style.LINK, it) }
 
     private fun spansFrom(m: JSONArray?, length: Int): List<Span> {
         if (m == null) return emptyList()
         val spans = (0 until m.length()).mapNotNull { j ->
             val a = m.getJSONArray(j)
             val style = Style.of(a.getString(2)) ?: return@mapNotNull null
-            val ref = if (style == Style.LINK) NoteRef.decode(a.optString(3)) ?: return@mapNotNull null else null
-            Span(a.getInt(0), a.getInt(1), style, ref)
+            if (style == Style.LINK) linkFrom(a.getInt(0), a.getInt(1), a.optString(3)) else Span(a.getInt(0), a.getInt(1), style)
         }
         return SpanOps.clean(spans, length)
     }
@@ -78,12 +85,14 @@ object NoteCodec {
 
     /** Secret part of a locked (public) note: title and blocks. Older data was only the blocks array. */
     fun lockedPayload(note: Note): String =
-        JSONObject().put("v", 2).put("title", note.title).put("blocks", blocksArray(note.blocks)).toString()
+        JSONObject().put("v", 2).put("title", note.title).put("blocks", blocksArray(note.blocks)).put("site", note.site).toString()
 
-    /** Returns (title or null if the payload had none, blocks). */
-    fun fromLockedPayload(json: String): Pair<String?, List<Block>> =
-        if (json.trimStart().startsWith("[")) null to blocksFromJson(json)
-        else JSONObject(json).let { it.optString("title") to blocksFrom(it.optJSONArray("blocks")) }
+    /** Returns (title or null if the payload had none, blocks, web page for its names). */
+    fun fromLockedPayload(json: String): Triple<String?, List<Block>, String?> =
+        if (json.trimStart().startsWith("[")) Triple(null, blocksFromJson(json), null)
+        else JSONObject(json).let { Triple(it.optString("title"), blocksFrom(it.optJSONArray("blocks")), siteFrom(it)) }
+
+    private fun siteFrom(o: JSONObject): String? = o.optString("site").ifEmpty { null }
 
     /** Everything that is secret about a private note (the row only keeps id, dates, pin, reminder, picture ids). */
     fun vaultPayload(note: Note): String = JSONObject()
@@ -91,6 +100,7 @@ object NoteCodec {
         .put("title", note.title)
         .put("blocks", blocksArray(note.blocks))
         .put("color", note.color)
+        .put("site", note.site)
         .apply { if (note.folder != null) put("folder", note.folder) }
         .toString()
 
@@ -101,6 +111,7 @@ object NoteCodec {
             blocks = blocksFrom(o.optJSONArray("blocks")),
             color = o.optInt("color", 0),
             folder = if (o.has("folder")) o.getString("folder") else null,
+            site = siteFrom(o),
         )
     }
 
@@ -113,6 +124,7 @@ object NoteCodec {
         .put("created", note.created)
         .put("updated", note.updated)
         .put("locked", note.locked)
+        .put("site", note.site)
         .apply {
             if (note.folder != null) put("folder", note.folder)
             if (note.reminder != null) put("reminder", note.reminder)
@@ -131,6 +143,7 @@ object NoteCodec {
             locked = o.optBoolean("locked", false),
             reminder = if (o.has("reminder")) o.getLong("reminder") else null,
             imageIds = blocks.filterIsInstance<Block.Image>().map { it.id },
+            site = siteFrom(o),
         )
     }
 }

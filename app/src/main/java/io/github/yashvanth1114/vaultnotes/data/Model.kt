@@ -1,6 +1,6 @@
 package io.github.yashvanth1114.vaultnotes.data
 
-/** Inline text styles of a text block. LINK = a name linked to another note (its [Span] has a [NoteRef]). */
+/** Inline text styles of a text block. LINK = words linked to another note or to a web page (see [Span]). */
 enum class Style(val code: String) {
     BOLD("b"), ITALIC("i"), UNDERLINE("u"), STRIKE("s"), HIGHLIGHT("h"), BIG("g"), LINK("l");
 
@@ -9,8 +9,11 @@ enum class Style(val code: String) {
     }
 }
 
-/** [style] applies to characters start until end (exclusive). [ref]: where a LINK leads. */
-data class Span(val start: Int, val end: Int, val style: Style, val ref: NoteRef? = null)
+/**
+ * [style] applies to characters start until end (exclusive). Where a LINK leads: [ref] = a note, or [web] = a web address,
+ * or a name to look up on the note's [Note.site].
+ */
+data class Span(val start: Int, val end: Int, val style: Style, val ref: NoteRef? = null, val web: String? = null)
 
 /** A note's content is a list of blocks: text, a checklist item, a picture / drawing, or a random picker. */
 sealed interface Block {
@@ -57,6 +60,8 @@ data class Note(
     val reminder: Long? = null,
     /** Ids of the note's pictures. Kept outside the encrypted content so files can be cleaned up without a key. */
     val imageIds: List<String> = emptyList(),
+    /** The web page this note's names and codes open (see [WebSites]), or null. Part of the secret content of a locked note. */
+    val site: String? = null,
 ) {
     val plainText: String get() = blocks.filter { !it.isMedia }.joinToString("\n") { it.text }
 

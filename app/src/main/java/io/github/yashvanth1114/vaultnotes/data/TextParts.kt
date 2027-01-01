@@ -69,7 +69,7 @@ object TextParts {
                 if (k > first) {
                     // A style that went on over the cut covers the line break too.
                     val n = text.length
-                    spans += spans.filter { e -> e.end == n && b.spans.any { it.start == 0 && it.style == e.style && it.ref == e.ref } }
+                    spans += spans.filter { e -> e.end == n && b.spans.any { it.start == 0 && it.style == e.style && it.ref == e.ref && it.web == e.web } }
                         .map { it.copy(start = n, end = n + 1) }
                     text.append('\n')
                 }

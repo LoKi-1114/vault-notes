@@ -6,7 +6,7 @@ object SpanOps {
     /** Merge touching/overlapping spans of the same style, drop empty ones, sort. */
     fun clean(spans: List<Span>, length: Int = Int.MAX_VALUE): List<Span> {
         val out = ArrayList<Span>()
-        for (list in spans.groupBy { it.style to it.ref }.values) {
+        for (list in spans.groupBy { Triple(it.style, it.ref, it.web) }.values) {
             val sorted = list.map { it.copy(start = it.start.coerceIn(0, length), end = it.end.coerceIn(0, length)) }
                 .filter { it.end > it.start }.sortedBy { it.start }
             var cur: Span? = null
@@ -158,6 +158,10 @@ object SpanOps {
     /** Link [start, end) to [ref]. A link that was (partly) there is replaced as a whole. */
     fun link(spans: List<Span>, start: Int, end: Int, ref: NoteRef): List<Span> =
         clean(unlink(spans, start, end) + Span(start, end, Style.LINK, ref))
+
+    /** Link [start, end) to the web page [web] (an address, or a name to look up). */
+    fun linkWeb(spans: List<Span>, start: Int, end: Int, web: String): List<Span> =
+        clean(unlink(spans, start, end) + Span(start, end, Style.LINK, web = web))
 
     /** Take away every link that touches [start, end). */
     fun unlink(spans: List<Span>, start: Int, end: Int): List<Span> =

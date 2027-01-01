@@ -11,7 +11,7 @@ import android.database.sqlite.SQLiteOpenHelper
  * A locked note keeps only its title (or nothing, when titles are hidden) in clear; title and content
  * are in the encrypted `cipher` blob.
  */
-class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 2) {
+class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 3) {
 
     /** A row as stored. For a locked note [note] has no blocks and [cipher] holds them. */
     class Stored(val note: Note, val cipher: ByteArray?)
@@ -45,7 +45,8 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
                 updated INTEGER NOT NULL,
                 deleted INTEGER,
                 reminder INTEGER,
-                images TEXT)""",
+                images TEXT,
+                site TEXT)""",
         )
         db.execSQL("CREATE TABLE folders(name TEXT PRIMARY KEY, created INTEGER NOT NULL)")
     }
@@ -55,6 +56,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             db.execSQL("ALTER TABLE notes ADD COLUMN reminder INTEGER")
             db.execSQL("ALTER TABLE notes ADD COLUMN images TEXT")
         }
+        if (oldVersion < 3) db.execSQL("ALTER TABLE notes ADD COLUMN site TEXT")
     }
 
     private fun ids(s: String?) = s?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
@@ -76,6 +78,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             locked = locked,
             reminder = c.longOrNull("reminder"),
             imageIds = ids(c.getString(c.getColumnIndexOrThrow("images"))),
+            site = c.getString(c.getColumnIndexOrThrow("site")),
         )
         val idx = c.getColumnIndex("cipher")
         val cipher = if (idx < 0 || c.isNull(idx)) null else c.getBlob(idx)
@@ -116,10 +119,10 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
         val v = ContentValues().apply {
             if (note.locked) {
                 put("title", if (hideTitle) "" else note.title)
-                putNull("body"); putNull("plain"); put("cipher", cipher)
+                putNull("body"); putNull("plain"); putNull("site"); put("cipher", cipher)
             } else {
                 put("title", note.title)
-                put("body", NoteCodec.blocksToJson(note.blocks)); put("plain", note.plainText); putNull("cipher")
+                put("body", NoteCodec.blocksToJson(note.blocks)); put("plain", note.plainText); put("site", note.site); putNull("cipher")
             }
             put("locked", if (note.locked) 1 else 0)
             put("color", note.color)
@@ -273,7 +276,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     private companion object {
         val COLS_NO_CIPHER = arrayOf(
             "id", "title", "body", "locked", "color", "pinned", "folder", "created", "updated", "deleted",
-            "reminder", "images",
+            "reminder", "images", "site",
         )
     }
 }

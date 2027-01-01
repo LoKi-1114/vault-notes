@@ -356,7 +356,22 @@ changed on top of it:
 - 180 JVM tests pass; emulator-tested (update over 0.4.0, exclude, let back in, clear, other note's list, picker's choice).
   NOT tested on a device: the filter in private notes.
 
+## Session 16 (2027-01-01) — version 0.5.0 (code 18): names and words open web pages, in a chosen browser / private window
+- **Names → web page**: `Note.site` (link menu → "Web page for all names…"; DB v3 column `site`, null for locked notes, where it is
+  in the encrypted payload). `data/WebNames.kt` finds list entries, "Virat-kohli/ Jasprit-Bumrah/ Glenn-Maxwell(Aus)", Hyphen-Names
+  and codes; looked up line by line with a cache (12,000 characters: ~1 ms per letter on the PC), cleared when private / locked notes
+  close. "kohli" → "Virat Kohli" only if exactly one longer name has it (own part between rulers first).
+- `data/WebSites.kt`: known sites (Wikipedia goes straight to the page), {name} patterns, learned from the page of one name, else a
+  DuckDuckGo search inside the site. Addresses with a number of their own ("virat-kohli-253802") can't be learned.
+- **Single words**: `Span(LINK, web = address or full name)`. A tap shows the LinkBar like a written URL (`EditorState.linkAt`); only
+  links to notes (`ref`) open at once.
+- **Browser**: Settings → Web links (`system/WebOpen.kt`, `ui/WebDialogs.kt`). Chromium browsers refuse incognito tabs from other apps
+  (`IntentHandler.isAllowedIncognitoIntent`) but take a one-time private page (ephemeral custom tab; Brave 1.104 declares it). Firefox:
+  extra `private_browsing_mode`. If private isn't possible nothing is opened.
+- 192 JVM tests pass. NOT run on an emulator or phone yet: the private page in Brave, the dialogs, the update from 0.4.1 (DB v2 → v3).
+
 ## Pick up here
+000000000000000. 0.5.0 is a local commit on branch `names-to-web`, not pushed: emulator check first, then ask the user, then one push.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
     and about the 0.4.0 points below.
 0000000000000. 0.4.0 is on GitHub release v0.4.0; the local clone was deleted again (user's request, see Session 13 for setting it up).

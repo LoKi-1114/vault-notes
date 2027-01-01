@@ -9,6 +9,18 @@
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- To see which browsers there are, and which of them open private pages (system/WebOpen.kt). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
     <!-- Notes never leave the phone through Android backup (use the app's own encrypted backup file). -->
     <application
         android:name=".NotesApp"

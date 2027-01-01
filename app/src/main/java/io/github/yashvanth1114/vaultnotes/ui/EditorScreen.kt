@@ -51,7 +51,9 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
@@ -76,6 +78,9 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import io.github.yashvanth1114.vaultnotes.data.Links
+import io.github.yashvanth1114.vaultnotes.data.WebNames
+import io.github.yashvanth1114.vaultnotes.data.WebSites
+import io.github.yashvanth1114.vaultnotes.system.WebOpen
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Shield
@@ -103,6 +108,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -244,6 +250,28 @@ private class EditorState(note: Note) {
     var typing by mutableStateOf(emptySet<Style>())
     /** The link the cursor was put on by a tap: shows Open / Copy / Share. */
     var link by mutableStateOf<Links.Link?>(null)
+    /** The web page the note's names and codes open ([Note.site]). */
+    var site by mutableStateOf(note.site)
+
+    /** The web link at [offset] of [b]'s text: a written address, a word linked to a page, or a name that opens [site]. */
+    fun linkAt(b: UiBlock, offset: Int): Links.Link? {
+        val text = b.text
+        Links.at(text, offset)?.let { return it }
+        fun link(start: Int, end: Int, name: String, page: WebSites.Page) = Links.Link(
+            start, end, page.address, page.address, false, name,
+            if (page.direct) WebSites.host(page.address) else "Search in " + WebSites.host(site.orEmpty()),
+        )
+        SpanOps.links(b.spans).firstOrNull { offset in it.start..it.end }?.let { s ->
+            val to = s.web ?: return null // linked to a note
+            val page = WebSites.open(to, site) ?: return null
+            val name = if (WebSites.address(to) != null) text.substring(s.start.coerceAtMost(text.length), s.end.coerceAtMost(text.length)) else to
+            return link(s.start, s.end, name, page)
+        }
+        val at = site ?: return null
+        val n = WebNames.find(text, b.isCheck).firstOrNull { offset in it.start..it.end } ?: return null
+        val name = WebNames.fullName(n.text, model(), blocks.indexOf(b).coerceAtLeast(0), n.start)
+        return link(n.start, n.end, name, WebSites.page(at, name) ?: return null)
+    }
     /** Styled text the editor last read from the clipboard for a paste (its styles go onto the pasted text). */
     var pasted: RichText.Styled? = null
     /**
@@ -402,18 +430,19 @@ private class SpanTransformation(
     private val dark: Boolean,
     private val linkColor: Color,
     private val find: FindMarks = FindMarks.NONE,
+    private val names: Boolean = false,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
         val ranges = spans.mapNotNull {
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(it.style, dark, linkColor), s, e) else null
-        } + linkRanges(text.text, linkColor) + find.styles(len)
+        } + linkRanges(text.text, linkColor) + (if (names) nameRanges(text.text, false, linkColor) else emptyList()) + find.styles(len)
         return TransformedText(AnnotatedString(text.text, spanStyles = ranges), OffsetMapping.Identity)
     }
 
     override fun equals(other: Any?) =
-        other is SpanTransformation && other.spans == spans && other.dark == dark && other.linkColor == linkColor && other.find == find
+        other is SpanTransformation && other.spans == spans && other.dark == dark && other.linkColor == linkColor && other.find == find && other.names == names
     override fun hashCode() = ((spans.hashCode() * 31 + dark.hashCode()) * 31 + linkColor.hashCode()) * 31 + find.hashCode()
 }
 
@@ -430,9 +459,17 @@ private fun linkRanges(text: String, color: Color) = Links.find(text).map {
     AnnotatedString.Range(SpanStyle(color = color, textDecoration = TextDecoration.Underline), it.start, it.end)
 }
 
+/** Names that open the note's web page ([item]: a checklist item's text). */
+private fun nameRanges(text: String, item: Boolean, color: Color): List<AnnotatedString.Range<SpanStyle>> {
+    val lead = if (text.startsWith(ZW)) 1 else 0
+    val style = SpanStyle(color = color, textDecoration = TextDecoration.Underline)
+    return WebNames.find(text.substring(lead), item).map { AnnotatedString.Range(style, it.start + lead, it.end + lead) }
+}
+
 /** Checklist items: links ([names] = names linked to notes) and find hits only. */
 private class LinkTransformation(
     private val color: Color, private val find: FindMarks = FindMarks.NONE, private val names: List<Span> = emptyList(),
+    private val web: Boolean = false,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
@@ -440,10 +477,10 @@ private class LinkTransformation(
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(Style.LINK, false, color), s, e) else null
         }
-        return TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + linked + find.styles(len)), OffsetMapping.Identity)
+        return TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + (if (web) nameRanges(text.text, true, color) else emptyList()) + linked + find.styles(len)), OffsetMapping.Identity)
     }
 
-    override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find && other.names == names
+    override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find && other.names == names && other.web == web
     override fun hashCode() = (color.hashCode() * 31 + find.hashCode()) * 31 + names.hashCode()
 }
 
@@ -461,11 +498,15 @@ private fun LinkBar(link: Links.Link, onOpen: () -> Unit, onCopy: () -> Unit, on
                 if (link.isEmail) Icons.Outlined.Email else Icons.Outlined.Link, null,
                 tint = scheme.onSecondaryContainer, modifier = Modifier.size(20.dp),
             )
-            Text(
-                link.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium, color = scheme.onSecondaryContainer,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(
+                    link.shown, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSecondaryContainer,
+                )
+                link.where?.let {
+                    Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = scheme.onSecondaryContainer.copy(alpha = .75f))
+                }
+            }
             TextButton(onClick = onOpen) { Text("Open") }
             TextButton(onClick = onCopy) { Text("Copy") }
             IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share link", tint = scheme.onSecondaryContainer) }
@@ -537,6 +578,10 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     var linkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
     var review by remember { mutableStateOf<List<LinkRow>?>(null) } // links to check before they are made
     var missing by remember { mutableStateOf<NameLists.Entry?>(null) }
+    var siteDialog by remember { mutableStateOf(false) }
+    var webLinkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
+    var browserDialog by remember { mutableStateOf(false) }
+    val prefs by vm.prefs.collectAsState()
     var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
     // Filter by lists: on = the names that fit are marked, with the same bar and arrows as "Find in note".
     var filterOn by remember { mutableStateOf(session.filter != null) }
@@ -581,6 +626,10 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         }
         SpanOps.links(b.spans).firstOrNull { from in it.start..it.end }?.let {
             return NameLists.Entry(state.focused, it.start, it.end, b.text.substring(it.start, it.end))
+        }
+        // One of several names on the line ("Virat-Kohli/ Jasprit-Bumrah"), when names open a web page.
+        if (state.site != null) WebNames.find(b.text, b.isCheck).firstOrNull { from in it.start..it.end }?.let {
+            return NameLists.Entry(state.focused, it.start, it.end, it.text)
         }
         return NameLists.nameAt(state.model(), state.focused, from)
     }
@@ -951,10 +1000,14 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         l,
                         onOpen = {
                             vm.externalActivity()
-                            val ok = runCatching {
-                                ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.target)))
-                            }.isSuccess
-                            if (!ok) android.widget.Toast.makeText(ctx, "No app here can open this link", android.widget.Toast.LENGTH_SHORT).show()
+                            when (WebOpen.open(ctx, l.target, prefs.browser, prefs.privateTabs)) {
+                                WebOpen.Result.OPENED -> Unit
+                                // The chosen browser is gone or can't open private pages any more: choose again, never open it openly.
+                                WebOpen.Result.NO_PRIVATE -> browserDialog = true
+                                WebOpen.Result.NO_APP ->
+                                    if (prefs.browser != null && !l.isEmail) browserDialog = true
+                                    else android.widget.Toast.makeText(ctx, "No app here can open this link", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onCopy = {
                             val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
@@ -1035,21 +1088,29 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         }
                     }
                     Box {
-                        IconButton(onClick = { linkMenu = true }) { Icon(Icons.Outlined.Link, "Link to notes") }
+                        IconButton(onClick = { linkMenu = true }) { Icon(Icons.Outlined.Link, "Links") }
                         DropdownMenu(linkMenu, { linkMenu = false }) {
                             val spot = linkSpot()
                             val lists = listChoices()
                             // The cursor's list, or the only one: one tap links it.
                             val direct = lists.firstOrNull { it.ticked } ?: lists.singleOrNull()
-                            val linked = spot != null && state.blocks[spot.block].let { b -> SpanOps.links(b.spans).any { it.start < spot.end && it.end > spot.start } }
+                            val link = spot?.let { s -> SpanOps.links(state.blocks[s.block].spans).firstOrNull { it.start < s.end && it.end > s.start } }
+                            val linked = link != null
                             DropdownMenuItem(
                                 text = {
                                     if (spot == null) Text("Tap or select a name first")
-                                    else Text(if (linked) "Change link of “${spot.text}”" else "Link “${spot.text}” to a note", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    else Text(if (link?.ref != null) "Change link of “${spot.text}”" else "Link “${spot.text}” to a note", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 },
                                 leadingIcon = { Icon(Icons.Outlined.Link, null) },
                                 enabled = spot != null,
                                 onClick = { linkMenu = false; linkFor = spot },
+                            )
+                            if (spot != null) DropdownMenuItem(
+                                text = {
+                                    Text(if (link?.web != null) "Change web page of “${spot.text}”" else "Link “${spot.text}” to a web page", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.Language, null) },
+                                onClick = { linkMenu = false; webLinkFor = spot },
                             )
                             if (linked) DropdownMenuItem(
                                 text = { Text("Remove link") },
@@ -1072,6 +1133,17 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                                 text = { Text("Choose lists to link…") },
                                 leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
                                 onClick = { linkMenu = false; chooseLists = lists },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        state.site?.let { "Names open on ${WebSites.host(it)}" } ?: "Web page for all names…",
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.TravelExplore, null) },
+                                onClick = { linkMenu = false; siteDialog = true },
                             )
                         }
                     }
@@ -1203,6 +1275,39 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     linkFor?.let { e ->
         LinkDialog(vm, e.text, onPick = { ref, _ -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
+    }
+    if (browserDialog) BrowserDialog(vm) { browserDialog = false }
+    if (siteDialog) {
+        val names = remember { WebNames.all(state.model()).map { WebNames.words(it.text) }.distinctBy { it.lowercase() } }
+        SiteDialog(
+            vm, state.site, names,
+            onSave = { s ->
+                siteDialog = false
+                state.site = s
+                state.link = null
+                vm.editDraft { it.copy(site = s) }
+            },
+            onDismiss = { siteDialog = false },
+        )
+    }
+    webLinkFor?.let { e ->
+        val b = state.blocks.getOrNull(e.block)
+        val now = remember(e) {
+            b?.let { SpanOps.links(it.spans).firstOrNull { s -> s.web != null && s.start < e.end && s.end > e.start }?.web }
+                ?: if (state.site == null) "" else WebNames.fullName(e.text, state.model(), e.block, e.start)
+        }
+        WebLinkDialog(
+            vm, e.text, now, state.site,
+            onSave = { web ->
+                webLinkFor = null
+                state.link = null
+                if (b != null && e.end <= b.text.length && b.text.substring(e.start, e.end) == e.text) {
+                    b.spans = SpanOps.linkWeb(b.spans, e.start, e.end, web)
+                    push(true)
+                }
+            },
+            onDismiss = { webLinkFor = null },
+        )
     }
     if (filterSheet) filter?.let { f ->
         FilterSheet(
@@ -1422,7 +1527,7 @@ private fun TextBlock(
             textStyle = style,
             visualTransformation = SpanTransformation(
                 if (b.pre == 0) b.spans else SpanOps.shift(b.spans, b.pre), dark, MaterialTheme.colorScheme.primary,
-                if (b.pre == 0) find else find.shifted(b.pre),
+                if (b.pre == 0) find else find.shifted(b.pre), names = state.site != null,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -1435,7 +1540,7 @@ private fun TextBlock(
                     if (it.isFocused) {
                         state.focused = index
                         state.typing = SpanOps.stylesAt(b.spans, b.cursor)
-                        state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.value.text, s.start) }
+                        state.link = if (b.value.selection.collapsed) state.linkAt(b, b.cursor) else null
                         state.noteCaret()
                     }
                 }
@@ -1491,7 +1596,7 @@ private fun textChanged(state: EditorState, b: UiBlock, old: TextFieldValue, v: 
     if (v.text == old.text) {
         if (v.selection != old.selection) {
             // Only the cursor moved (a tap): on a link, offer Open / Copy / Share.
-            state.link = if (v.selection.collapsed) Links.at(v.text, v.selection.start) else null
+            state.link = if (v.selection.collapsed) state.linkAt(b, v.selection.start) else null
             if (v.selection.collapsed) state.typing = SpanOps.stylesAt(b.spans, v.selection.start)
         }
         set(v)
@@ -1646,7 +1751,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
             onTextLayout = { b.layout = it },
-            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1), SpanOps.shift(b.spans, 1)), // after the ZW marker
+            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1), SpanOps.shift(b.spans, 1), web = state.site != null), // after the ZW marker
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -1659,7 +1764,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                     b.hasFocus = it.isFocused
                     if (it.isFocused) {
                         state.focused = index
-                        state.link = b.value.selection.takeIf { s -> s.collapsed }?.let { s -> Links.at(b.text, (s.start - 1).coerceAtLeast(0)) }
+                        state.link = if (b.value.selection.collapsed) state.linkAt(b, b.cursor) else null
                         state.noteCaret()
                     }
                 }
@@ -1693,22 +1798,22 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     }
     // Keep the cursor after the invisible marker.
     val sel = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1))
-    state.link = if (v.text == old.text && sel.collapsed) Links.at(text, sel.start - 1) else null
+    state.link = if (v.text == old.text && sel.collapsed) state.linkAt(b, sel.start - 1) else null
     if (v.text != old.text && b.spans.isNotEmpty()) b.spans = SpanOps.adjust(b.spans, old.text.removePrefix(ZW.toString()), text, emptySet())
     b.value = v.copy(selection = sel)
     if (v.text == old.text && sel != old.selection) state.noteCaret()
     return if (v.text != old.text) false else null
 }
 
-/** The linked name drawn at [pos] (with [slack] pixels around it), if any. */
+/** The name linked to a note drawn at [pos] (with [slack] pixels around it), if any. */
 private fun UiBlock.linkUnder(pos: Offset, slack: Float): Span? {
-    if (spans.none { it.style == Style.LINK }) return null
+    if (spans.none { it.ref != null }) return null
     val layout = layout ?: return null
     val shift = pre
     val at = layout.getOffsetForPosition(pos)
     for (i in intArrayOf(at, at - 1)) {
         if (i < shift || i >= layout.layoutInput.text.length) continue
-        val span = spans.firstOrNull { it.style == Style.LINK && i - shift >= it.start && i - shift < it.end } ?: continue
+        val span = spans.firstOrNull { it.ref != null && i - shift >= it.start && i - shift < it.end } ?: continue
         if (layout.getBoundingBox(i).inflate(slack).contains(pos)) return span
     }
     return null
