@@ -53,6 +53,7 @@ fun AppRoot(vm: AppViewModel) {
                     Screen.Home -> NotesScreen(vm, vault = false)
                     Screen.Vault -> NotesScreen(vm, vault = true)
                     is Screen.Trash -> TrashScreen(vm, screen.vault)
+                    is Screen.Wipe -> WipeScreen(vm, screen.vault)
                     Screen.Editor -> EditorScreen(vm)
                     Screen.Settings -> SettingsScreen(vm)
                 }

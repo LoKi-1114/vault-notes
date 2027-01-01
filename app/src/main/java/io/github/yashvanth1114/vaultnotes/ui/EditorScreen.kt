@@ -78,6 +78,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import io.github.yashvanth1114.vaultnotes.data.Links
+import io.github.yashvanth1114.vaultnotes.data.Sections
 import io.github.yashvanth1114.vaultnotes.data.WebNames
 import io.github.yashvanth1114.vaultnotes.data.WebSites
 import io.github.yashvanth1114.vaultnotes.system.WebOpen
@@ -236,6 +237,11 @@ private class UiBlock(
     }
 }
 
+/** Which names are drawn as links: all, or those [index] knows. */
+private data class NameTest(val index: Sections.Index?) {
+    fun has(name: String) = index == null || index.find(name).isNotEmpty()
+}
+
 private data class Snap(val title: String, val blocks: List<Block>)
 
 private class EditorState(note: Note) {
@@ -253,7 +259,13 @@ private class EditorState(note: Note) {
     /** The web page the note's names and codes open ([Note.site]). */
     var site by mutableStateOf(note.site)
 
-    /** The web link at [offset] of [b]'s text: a written address, a word linked to a page, or a name that opens [site]. */
+    /** Names open the note, or the part of a note, about them ([Note.sections]); [index] = those there are. */
+    var sections by mutableStateOf(note.sections)
+    var index by mutableStateOf<Sections.Index?>(null)
+    /** Which names are links: all of them with a [site], else those that [index] knows. Null = none. */
+    val names: NameTest? by derivedStateOf { if (site != null) NameTest(null) else if (sections) index?.let { NameTest(it) } else null }
+
+    /** The link at [offset] of [b]'s text: a written address, a word linked to a page, or a name that opens a note or [site]. */
     fun linkAt(b: UiBlock, offset: Int): Links.Link? {
         val text = b.text
         Links.at(text, offset)?.let { return it }
@@ -261,16 +273,32 @@ private class EditorState(note: Note) {
             start, end, page.address, page.address, false, name,
             if (page.direct) WebSites.host(page.address) else "Search in " + WebSites.host(site.orEmpty()),
         )
+        fun named(start: Int, end: Int, name: String, notes: List<Sections.Target>): Links.Link? {
+            val page = site?.let { WebSites.page(it, name) }
+            if (page == null && notes.isEmpty()) return null
+            val places = listOfNotNull(
+                notes.map { it.note }.distinct().let { if (it.isEmpty()) null else if (it.size == 1) it[0] else "${it.size} notes" },
+                page?.let { link(start, end, name, it).where },
+            )
+            return Links.Link(start, end, page?.address ?: name, page?.address.orEmpty(), false, name, places.joinToString(" · "), notes)
+        }
         SpanOps.links(b.spans).firstOrNull { offset in it.start..it.end }?.let { s ->
-            val to = s.web ?: return null // linked to a note
+            if (s.ref != null) {
+                // Linked to a note: opens at once, unless there is a web page to choose as well.
+                if (site == null) return null
+                val word = text.substring(s.start.coerceAtMost(text.length), s.end.coerceAtMost(text.length))
+                return named(s.start, s.end, WebNames.fullName(word, model(), blocks.indexOf(b).coerceAtLeast(0), s.start), listOf(Sections.Target(s.ref, index?.titleOf(s.ref) ?: "Linked note")))
+            }
+            val to = s.web ?: return null
             val page = WebSites.open(to, site) ?: return null
             val name = if (WebSites.address(to) != null) text.substring(s.start.coerceAtMost(text.length), s.end.coerceAtMost(text.length)) else to
             return link(s.start, s.end, name, page)
         }
-        val at = site ?: return null
+        if (names == null) return null
         val n = WebNames.find(text, b.isCheck).firstOrNull { offset in it.start..it.end } ?: return null
         val name = WebNames.fullName(n.text, model(), blocks.indexOf(b).coerceAtLeast(0), n.start)
-        return link(n.start, n.end, name, WebSites.page(at, name) ?: return null)
+        val notes = if (sections) index?.let { i -> i.find(name).ifEmpty { i.find(n.text) } }.orEmpty() else emptyList()
+        return named(n.start, n.end, name, notes)
     }
     /** Styled text the editor last read from the clipboard for a paste (its styles go onto the pasted text). */
     var pasted: RichText.Styled? = null
@@ -430,14 +458,14 @@ private class SpanTransformation(
     private val dark: Boolean,
     private val linkColor: Color,
     private val find: FindMarks = FindMarks.NONE,
-    private val names: Boolean = false,
+    private val names: NameTest? = null,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
         val ranges = spans.mapNotNull {
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(it.style, dark, linkColor), s, e) else null
-        } + linkRanges(text.text, linkColor) + (if (names) nameRanges(text.text, false, linkColor) else emptyList()) + find.styles(len)
+        } + linkRanges(text.text, linkColor) + nameRanges(text.text, false, linkColor, names) + find.styles(len)
         return TransformedText(AnnotatedString(text.text, spanStyles = ranges), OffsetMapping.Identity)
     }
 
@@ -459,17 +487,18 @@ private fun linkRanges(text: String, color: Color) = Links.find(text).map {
     AnnotatedString.Range(SpanStyle(color = color, textDecoration = TextDecoration.Underline), it.start, it.end)
 }
 
-/** Names that open the note's web page ([item]: a checklist item's text). */
-private fun nameRanges(text: String, item: Boolean, color: Color): List<AnnotatedString.Range<SpanStyle>> {
+/** Names that open a note or the note's web page ([item]: a checklist item's text). */
+private fun nameRanges(text: String, item: Boolean, color: Color, names: NameTest?): List<AnnotatedString.Range<SpanStyle>> {
+    if (names == null) return emptyList()
     val lead = if (text.startsWith(ZW)) 1 else 0
     val style = SpanStyle(color = color, textDecoration = TextDecoration.Underline)
-    return WebNames.find(text.substring(lead), item).map { AnnotatedString.Range(style, it.start + lead, it.end + lead) }
+    return WebNames.find(text.substring(lead), item).filter { names.has(it.text) }.map { AnnotatedString.Range(style, it.start + lead, it.end + lead) }
 }
 
 /** Checklist items: links ([names] = names linked to notes) and find hits only. */
 private class LinkTransformation(
     private val color: Color, private val find: FindMarks = FindMarks.NONE, private val names: List<Span> = emptyList(),
-    private val web: Boolean = false,
+    private val web: NameTest? = null,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val len = text.length
@@ -477,7 +506,7 @@ private class LinkTransformation(
             val s = it.start.coerceIn(0, len); val e = it.end.coerceIn(0, len)
             if (e > s) AnnotatedString.Range(spanStyle(Style.LINK, false, color), s, e) else null
         }
-        return TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + (if (web) nameRanges(text.text, true, color) else emptyList()) + linked + find.styles(len)), OffsetMapping.Identity)
+        return TransformedText(AnnotatedString(text.text, spanStyles = linkRanges(text.text, color) + nameRanges(text.text, true, color, web) + linked + find.styles(len)), OffsetMapping.Identity)
     }
 
     override fun equals(other: Any?) = other is LinkTransformation && other.color == color && other.find == find && other.names == names && other.web == web
@@ -486,13 +515,23 @@ private class LinkTransformation(
 
 /** Bar shown when a link in the note is tapped. */
 @Composable
-private fun LinkBar(link: Links.Link, onOpen: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit, onClose: () -> Unit) {
+private fun LinkBar(link: Links.Link, onNote: () -> Unit, onOpen: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit, onClose: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         color = scheme.secondaryContainer,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
+        // A name that leads to a note has one button more: they go under the name.
+        val wide = link.notes.isNotEmpty()
+        @Composable
+        fun buttons() {
+            if (wide) TextButton(onClick = onNote) { Text("Open note") }
+            if (link.target.isNotEmpty()) TextButton(onClick = onOpen) { Text(if (wide) "Web page" else "Open") }
+            TextButton(onClick = onCopy) { Text("Copy") }
+            IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share link", tint = scheme.onSecondaryContainer) }
+        }
+        Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
             Icon(
                 if (link.isEmail) Icons.Outlined.Email else Icons.Outlined.Link, null,
@@ -507,10 +546,10 @@ private fun LinkBar(link: Links.Link, onOpen: () -> Unit, onCopy: () -> Unit, on
                     Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = scheme.onSecondaryContainer.copy(alpha = .75f))
                 }
             }
-            TextButton(onClick = onOpen) { Text("Open") }
-            TextButton(onClick = onCopy) { Text("Copy") }
-            IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Share link", tint = scheme.onSecondaryContainer) }
+            if (!wide) buttons()
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close", Modifier.size(18.dp), tint = scheme.onSecondaryContainer) }
+        }
+        if (wide) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) { buttons() }
         }
     }
 }
@@ -581,6 +620,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
     var siteDialog by remember { mutableStateOf(false) }
     var webLinkFor by remember { mutableStateOf<NameLists.Entry?>(null) }
     var browserDialog by remember { mutableStateOf(false) }
+    var chooseNote by remember { mutableStateOf<Links.Link?>(null) } // a name that several notes are about
+    LaunchedEffect(session, state.sections) { if (state.sections || state.site != null) state.index = vm.sectionsOfOtherNotes() }
     val prefs by vm.prefs.collectAsState()
     var flash by remember { mutableStateOf<FindInNote.Hit?>(null) }
     // Filter by lists: on = the names that fit are marked, with the same bar and arrows as "Find in note".
@@ -607,6 +648,11 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
 
     fun openLink(e: NameLists.Entry, ref: NoteRef) = vm.openLink(ref, e.text, scroll.value) { missing = e }
 
+    /** Opens the note a name in the bar leads to. */
+    fun openTarget(l: Links.Link, t: Sections.Target) {
+        vm.openLink(t.ref, l.shown, scroll.value) { vm.tell("That note isn't here any more") }
+    }
+
     fun tapLink(b: UiBlock, link: Span) {
         val end = link.end.coerceAtMost(b.text.length)
         openLink(NameLists.Entry(state.blocks.indexOf(b), link.start, end, b.text.substring(link.start.coerceAtMost(end), end)), link.ref ?: return)
@@ -628,7 +674,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
             return NameLists.Entry(state.focused, it.start, it.end, b.text.substring(it.start, it.end))
         }
         // One of several names on the line ("Virat-Kohli/ Jasprit-Bumrah"), when names open a web page.
-        if (state.site != null) WebNames.find(b.text, b.isCheck).firstOrNull { from in it.start..it.end }?.let {
+        if (state.names != null) WebNames.find(b.text, b.isCheck).firstOrNull { from in it.start..it.end }?.let {
             return NameLists.Entry(state.focused, it.start, it.end, it.text)
         }
         return NameLists.nameAt(state.model(), state.focused, from)
@@ -998,6 +1044,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                 state.link?.let { l ->
                     LinkBar(
                         l,
+                        onNote = { l.notes.singleOrNull()?.let { openTarget(l, it) } ?: run { chooseNote = l } },
                         onOpen = {
                             vm.externalActivity()
                             when (WebOpen.open(ctx, l.target, prefs.browser, prefs.privateTabs)) {
@@ -1011,9 +1058,9 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         },
                         onCopy = {
                             val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText(if (l.isEmail) "E-mail address" else "Link", l.text))
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(if (l.isEmail) "E-mail address" else if (l.target.isEmpty()) "Name" else "Link", l.text))
                             // Android 13+ shows its own "copied" message.
-                            if (Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, "Link copied", android.widget.Toast.LENGTH_SHORT).show()
+                            if (Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, if (l.target.isEmpty()) "Name copied" else "Link copied", android.widget.Toast.LENGTH_SHORT).show()
                             state.link = null
                         },
                         onShare = {
@@ -1138,7 +1185,8 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        state.site?.let { "Names open on ${WebSites.host(it)}" } ?: "Web page for all names…",
+                                        if (state.site == null && !state.sections) "Let all names open…"
+                                        else "Names open " + listOfNotNull(if (state.sections) "my notes" else null, state.site?.let { WebSites.host(it) }).joinToString(" + "),
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                 },
@@ -1277,15 +1325,19 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         LinkDialog(vm, e.text, onPick = { ref, _ -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
     }
     if (browserDialog) BrowserDialog(vm) { browserDialog = false }
+    chooseNote?.let { l ->
+        ChooseNoteDialog(l.shown, l.notes, onPick = { chooseNote = null; openTarget(l, it) }, onDismiss = { chooseNote = null })
+    }
     if (siteDialog) {
         val names = remember { WebNames.all(state.model()).map { WebNames.words(it.text) }.distinctBy { it.lowercase() } }
         SiteDialog(
-            vm, state.site, names,
-            onSave = { s ->
+            vm, state.site, state.sections, names,
+            onSave = { s, parts ->
                 siteDialog = false
                 state.site = s
+                state.sections = parts
                 state.link = null
-                vm.editDraft { it.copy(site = s) }
+                vm.editDraft { it.copy(site = s, sections = parts) }
             },
             onDismiss = { siteDialog = false },
         )
@@ -1527,7 +1579,7 @@ private fun TextBlock(
             textStyle = style,
             visualTransformation = SpanTransformation(
                 if (b.pre == 0) b.spans else SpanOps.shift(b.spans, b.pre), dark, MaterialTheme.colorScheme.primary,
-                if (b.pre == 0) find else find.shifted(b.pre), names = state.site != null,
+                if (b.pre == 0) find else find.shifted(b.pre), names = state.names,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -1751,7 +1803,7 @@ private fun CheckRow(state: EditorState, index: Int, b: UiBlock, style: TextStyl
                 color = if (b.done) style.color.copy(alpha = .55f) else style.color,
             ),
             onTextLayout = { b.layout = it },
-            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1), SpanOps.shift(b.spans, 1), web = state.site != null), // after the ZW marker
+            visualTransformation = LinkTransformation(scheme.primary, find.shifted(1), SpanOps.shift(b.spans, 1), web = state.names), // after the ZW marker
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
@@ -1830,7 +1882,8 @@ private fun UiBlock.linkUnder(pos: Offset, slack: Float): Span? {
 private fun Modifier.tapPlacesCursor(state: EditorState, b: UiBlock, onLink: (Span) -> Unit): Modifier = pointerInput(b) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val link = b.linkUnder(down.position, viewConfiguration.touchSlop)
+        // With a web page for names as well, the bar lets the owner choose.
+        val link = if (state.site == null) b.linkUnder(down.position, viewConfiguration.touchSlop) else null
         if (b.hasFocus && link == null) return@awaitEachGesture
         var up: PointerInputChange? = null
         withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {

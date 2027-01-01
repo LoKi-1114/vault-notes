@@ -97,11 +97,12 @@ class WebNamesTest {
 
     @Test fun storedWithTheNote() {
         val spans = listOf(Span(0, 5, Style.LINK, web = "https://site.com/a,b"), Span(6, 9, Style.LINK, NoteRef(7, 1000, 55, 2)))
-        val n = Note(title = "T", blocks = listOf(Block.Text("kohli abc", spans), Block.Check("kohli", links = listOf(Span(0, 5, Style.LINK, web = "Virat Kohli")))), site = "en.wikipedia.org")
+        val n = Note(title = "T", blocks = listOf(Block.Text("kohli abc", spans), Block.Check("kohli", links = listOf(Span(0, 5, Style.LINK, web = "Virat Kohli")))), site = "en.wikipedia.org", sections = true)
         assertEquals(n.blocks, NoteCodec.blocksFromJson(NoteCodec.blocksToJson(n.blocks)))
-        assertEquals(Triple("T", n.blocks, n.site), NoteCodec.fromLockedPayload(NoteCodec.lockedPayload(n)))
+        assertEquals(NoteCodec.Locked("T", n.blocks, n.site, true), NoteCodec.fromLockedPayload(NoteCodec.lockedPayload(n)))
         assertEquals(n.site, NoteCodec.fromVaultPayload(NoteCodec.vaultPayload(n), Note()).site)
-        assertEquals(n.site, NoteCodec.noteFromJson(NoteCodec.noteToJson(n)).site)
+        assertEquals(n.site to true, NoteCodec.noteFromJson(NoteCodec.noteToJson(n)).let { it.site to it.sections })
+        assertTrue(NoteCodec.fromVaultPayload(NoteCodec.vaultPayload(n), Note()).sections)
         assertNull(NoteCodec.noteFromJson(NoteCodec.noteToJson(n.copy(site = null))).site)
     }
 

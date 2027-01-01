@@ -29,6 +29,8 @@ import io.github.yashvanth1114.vaultnotes.data.Note
 import io.github.yashvanth1114.vaultnotes.data.NoteCodec
 import io.github.yashvanth1114.vaultnotes.data.ListFilter
 import io.github.yashvanth1114.vaultnotes.data.NoteLinks
+import io.github.yashvanth1114.vaultnotes.data.Sections
+import io.github.yashvanth1114.vaultnotes.data.TextWipe
 import io.github.yashvanth1114.vaultnotes.data.WebNames
 import io.github.yashvanth1114.vaultnotes.data.NoteRef
 import io.github.yashvanth1114.vaultnotes.data.Prefs
@@ -69,6 +71,7 @@ sealed interface Screen {
     data object Home : Screen
     data object Vault : Screen
     data class Trash(val vault: Boolean) : Screen
+    data class Wipe(val vault: Boolean) : Screen
     data object Editor : Screen
     data object Settings : Screen
 }
@@ -233,7 +236,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Hide the screen from screenshots and the recent-apps preview while anything secret is showing. */
     val secure: Boolean
-        get() = vaultOpen || editor?.let { it.vault || it.note.locked } == true
+        get() = vaultOpen || wipe?.lockKey != null || editor?.let { it.vault || it.note.locked } == true
 
     private var activity = WeakReference<FragmentActivity>(null)
     private var authInProgress = false
@@ -270,7 +273,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             Screen.Editor -> if (trail.isEmpty()) closeEditor() else backFromLink()
             Screen.Vault -> lockVault()
             null, Screen.Home -> Unit
-            else -> stack.removeAt(stack.lastIndex).also { if (top is Screen.Trash) refresh() }
+            else -> stack.removeAt(stack.lastIndex).also {
+                if (top is Screen.Trash) refresh()
+                if (top is Screen.Wipe) { wipe = null; refresh() }
+            }
         }
     }
 
@@ -693,8 +699,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ================================================================ locked-note helpers
 
     private fun decryptLocked(stored: PublicStore.Stored, key: SecretKey): Note {
-        val (title, blocks, site) = NoteCodec.fromLockedPayload(Crypto.openText(key, stored.cipher!!))
-        return stored.note.copy(title = title ?: stored.note.title, blocks = blocks, site = site)
+        val (title, blocks, site, sections) = NoteCodec.fromLockedPayload(Crypto.openText(key, stored.cipher!!))
+        return stored.note.copy(title = title ?: stored.note.title, blocks = blocks, site = site, sections = sections)
     }
 
     private fun saveLocked(note: Note, key: SecretKey): Long =
@@ -846,6 +852,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             editor = null
             dropTrail()
         }
+        if (wipe?.vault == true) wipe = null
         vaultKey = null
         vaultOpen = false
         WebNames.forget()
@@ -857,7 +864,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         vaultQuery = ""
         vaultFolder = null
         images.evictAll()
-        stack.removeAll { it == Screen.Vault || (it is Screen.Trash && it.vault) || (it == Screen.Editor && editor == null) }
+        stack.removeAll { it == Screen.Vault || (it is Screen.Trash && it.vault) || (it is Screen.Wipe && it.vault) || (it == Screen.Editor && editor == null) }
         if (stack.isEmpty()) stack += Screen.Home
     }
 
@@ -877,6 +884,100 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             reloadVault()
+        }
+    }
+
+    // ================================================================ deleting a text in all notes
+
+    /** The screen "Delete text in all notes". Each note as it was read; [lockKey] once locked notes are included. */
+    class WipeSession(val vault: Boolean) {
+        var notes by mutableStateOf<List<Note>?>(null)
+        var lockedLeft by mutableStateOf(0)
+        var lockKey by mutableStateOf<SecretKey?>(null)
+        var working by mutableStateOf(false)
+        var done by mutableStateOf<WipeDone?>(null)
+    }
+
+    /** What the last deletion did; [before] = the notes as they were and as they became, for Undo. */
+    class WipeDone(val text: String, val before: List<Pair<Note, Note>>)
+
+    var wipe by mutableStateOf<WipeSession?>(null)
+        private set
+
+    fun openWipe(vault: Boolean) {
+        val w = WipeSession(vault)
+        wipe = w
+        push(Screen.Wipe(vault))
+        viewModelScope.launch { readForWipe(w) }
+    }
+
+    private suspend fun readForWipe(w: WipeSession) {
+        val sort = if (w.vault) prefs.value.vaultSort else prefs.value.sort
+        if (w.vault) { w.notes = vaultAll.filter { it.deleted == null }.sortedFor(sort); return }
+        try {
+            val key = w.lockKey
+            val (notes, left) = withContext(Dispatchers.IO) {
+                val all = publicStore.list(false).sortedFor(sort)
+                all.mapNotNull { n -> if (!n.locked) n else key?.let { k -> publicStore.get(n.id)?.let { runCatching { decryptLocked(it, k) }.getOrNull() } } } to
+                    if (key == null) all.count { it.locked } else 0
+            }
+            w.notes = notes
+            w.lockedLeft = left
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { say("Couldn't read the notes: ${e.message}") }
+    }
+
+    fun wipeLockedToo() {
+        val w = wipe ?: return
+        viewModelScope.launch {
+            val key = unlock(Space.LOCKED_NOTES, "Include locked notes", "Confirm it's you") ?: return@launch
+            if (wipe !== w) return@launch
+            w.lockKey = key
+            readForWipe(w)
+        }
+    }
+
+    /** Deletes the ticked places of each note. A note that was changed since it was read is left alone. */
+    fun wipeText(picked: List<Pair<Note, List<TextWipe.Hit>>>) {
+        val w = wipe?.takeIf { !it.working } ?: return
+        val places = picked.associate { (n, h) -> n.id to h.size }
+        changeNotes(w, picked.map { (n, h) -> n to TextWipe.remove(n, h) }) { done, missed ->
+            val n = done.sumOf { places[it.first.id] ?: 0 }
+            WipeDone("Deleted in ${places(n)}, ${notesCount(done.size)}." + if (missed > 0) " ${notesCount(missed)} couldn't be changed." else "", done)
+        }
+    }
+
+    fun undoWipe() {
+        val w = wipe?.takeIf { !it.working } ?: return
+        val d = w.done ?: return
+        changeNotes(w, d.before.map { (before, after) -> after to before }) { done, missed ->
+            WipeDone("Put back in ${notesCount(done.size)}." + if (missed > 0) " ${notesCount(missed)} couldn't be changed." else "", emptyList())
+        }
+    }
+
+    /** Saves each note's second form where the stored note still is the first. The edit date stays, so the list keeps its order. */
+    private fun changeNotes(w: WipeSession, change: List<Pair<Note, Note>>, result: (List<Pair<Note, Note>>, Int) -> WipeDone) {
+        w.working = true
+        val vKey = vaultKey
+        viewModelScope.launch {
+            val done = ArrayList<Pair<Note, Note>>()
+            // Once started it runs to the end, also when the screen is left.
+            withContext(NonCancellable + Dispatchers.IO) {
+                saveMutex.withLock {
+                    val privateNow = if (w.vault && vKey != null) vaultStore.all(vKey).associateBy { it.id } else emptyMap()
+                    for ((from, to) in change) try {
+                        val key = w.lockKey
+                        val now = if (w.vault) privateNow[from.id] else publicStore.get(from.id)?.let { if (!it.note.locked) it.note else if (key != null) decryptLocked(it, key) else null }
+                        if (now == null || now.deleted != null || now.title != from.title || now.blocks != from.blocks) continue
+                        val new = now.copy(title = to.title, blocks = to.blocks)
+                        if (w.vault) vaultStore.save(new, vKey!!) else if (new.locked) saveLocked(new, key!!) else publicStore.save(new)
+                        done += from to to
+                    } catch (e: Exception) { /* counted as not changed */ }
+                }
+            }
+            if (w.vault && vaultOpen) reloadVault() else if (!w.vault) refresh()
+            if (wipe === w) readForWipe(w)
+            w.done = result(done, change.size - done.size)
+            w.working = false
         }
     }
 
@@ -1165,7 +1266,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sameContent(a: Note, b: Note) =
         a.title == b.title && a.blocks == b.blocks && a.color == b.color && a.pinned == b.pinned &&
-            a.folder == b.folder && a.locked == b.locked && a.reminder == b.reminder && a.site == b.site
+            a.folder == b.folder && a.locked == b.locked && a.reminder == b.reminder && a.site == b.site && a.sections == b.sections
 
     fun closeEditor() {
         val s = editor ?: run { stack.remove(Screen.Editor); return }
@@ -1216,6 +1317,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun listsOfOtherNotes(): List<ListFilter.Category> {
         val all = linkable(editor ?: return emptyList())
         return withContext(Dispatchers.Default) { all.flatMap { ensureActive(); ListFilter.categories(it.title, it.blocks) } }
+    }
+
+    /** What the other notes in this space are about, for names that open their part of a note. */
+    suspend fun sectionsOfOtherNotes(): Sections.Index {
+        val all = editor?.let { linkable(it) }.orEmpty()
+        return withContext(Dispatchers.Default) { Sections.Index(all) }
     }
 
     suspend fun linkCandidates(query: String): List<LinkCandidate> {
@@ -1562,6 +1669,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun lockSensitive() {
+        if (wipe?.lockKey != null) { wipe = null; stack.removeAll { it is Screen.Wipe } } // it shows locked notes
         val s = editor
         if (s != null && !s.vault && s.note.locked) {
             saveJob?.cancel()

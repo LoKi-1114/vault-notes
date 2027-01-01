@@ -1,18 +1,21 @@
 package io.github.yashvanth1114.vaultnotes.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,13 +41,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.yashvanth1114.vaultnotes.data.Prefs
+import io.github.yashvanth1114.vaultnotes.data.Sections
 import io.github.yashvanth1114.vaultnotes.data.WebSites
 import io.github.yashvanth1114.vaultnotes.system.WebOpen
 
@@ -144,30 +151,52 @@ private fun BrowserLine(vm: AppViewModel) {
 
 private val quick = listOf("Wikipedia" to "en.wikipedia.org", "Google" to "google.com", "YouTube" to "youtube.com")
 
-/** The web page the names of a note open. [names] = the names found in it, [onSave] gets null to turn it off. */
+/** What the names of a note open: their part of another note, a web page, or both. [names] = the names found in it. */
 @Composable
-fun SiteDialog(vm: AppViewModel, site: String?, names: List<String>, onSave: (String?) -> Unit, onDismiss: () -> Unit) {
+fun SiteDialog(vm: AppViewModel, site: String?, sections: Boolean, names: List<String>, onSave: (String?, Boolean) -> Unit, onDismiss: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var typed by remember { mutableStateOf(site.orEmpty()) }
+    var parts by remember { mutableStateOf(sections) }
+    var known by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(Unit) { known = vm.sectionsOfOtherNotes().let { i -> names.count { i.find(it).isNotEmpty() } } }
     val learned = remember(typed, names) { WebSites.learn(typed, names) }
     val example = names.firstOrNull() ?: "Virat Kohli"
     val page = learned?.let { WebSites.page(it, example) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Web page for names") },
+        // Ends above the keyboard, so its buttons can be reached.
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
+        title = { Text("What names open") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "Names and codes in this note's lists, and names like Virat-Kohli/ Jasprit-Bumrah, open their page on this site when you tap them.",
+                    "For the names and codes in this note's lists, and names like Virat-Kohli/ Jasprit-Bumrah.",
                     style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
                 )
+                Row(
+                    Modifier.fillMaxWidth().toggleable(parts, role = Role.Switch) { parts = it }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Their part in my notes")
+                        Text(
+                            "The note with that title, or the part of a note that starts with the name after a line like ______." +
+                                when (known) { null -> ""; 0 -> " None found yet."; else -> " Found for $known of ${names.size}." },
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(parts, onCheckedChange = null)
+                }
+                HorizontalDivider()
                 OutlinedTextField(
                     typed, { typed = it.replace("\n", "") },
                     singleLine = true,
-                    label = { Text("Web address") },
+                    label = { Text("Web page (optional)") },
                     placeholder = { Text("en.wikipedia.org") },
                     isError = typed.isNotBlank() && learned == null,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (learned != null || typed.isBlank()) onSave(learned, parts) }),
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -190,16 +219,34 @@ fun SiteDialog(vm: AppViewModel, site: String?, names: List<String>, onSave: (St
                     },
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
                 )
-                BrowserLine(vm)
+                if (typed.isNotBlank()) BrowserLine(vm)
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(learned) }, enabled = learned != null) { Text("Save") } },
-        dismissButton = {
-            Row {
-                if (site != null) TextButton(onClick = { onSave(null) }) { Text("Turn off") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+        // An empty address and the switch off: names open nothing.
+        confirmButton = { TextButton(onClick = { onSave(learned, parts) }, enabled = learned != null || typed.isBlank()) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Several notes are about [name]: which one to open. */
+@Composable
+fun ChooseNoteDialog(name: String, notes: List<Sections.Target>, onPick: (Sections.Target) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open “$name” in", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                notes.forEach { t ->
+                    Text(
+                        t.note, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(t) }.padding(vertical = 14.dp),
+                    )
+                    HorizontalDivider()
+                }
             }
         },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -211,6 +258,9 @@ fun WebLinkDialog(vm: AppViewModel, word: String, now: String, site: String?, on
     val page = typed.trim().takeIf { it.isNotEmpty() }?.let { WebSites.open(it, site) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Ends above the keyboard, so its buttons can be reached.
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Link “$word” to a web page", maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -218,7 +268,8 @@ fun WebLinkDialog(vm: AppViewModel, word: String, now: String, site: String?, on
                     typed, { typed = it.replace("\n", "") },
                     singleLine = true,
                     label = { Text(if (site == null) "Web address" else "Web address or full name") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = if (site == null) KeyboardType.Uri else KeyboardType.Text),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = if (site == null) KeyboardType.Uri else KeyboardType.Text, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (page != null) onSave(typed.trim()) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(

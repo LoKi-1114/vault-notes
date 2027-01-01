@@ -137,7 +137,7 @@ object WebNames {
         return near.singleOrNull()?.first ?: longer.values.singleOrNull()?.first ?: short
     }
 
-    private val ruler = Regex("""(?m)^\s*[_=\-–—*~]{3,}\s*$""")
+    private val ruler = Regex("""(?m)^[ \t]*[_=\-–—*~]{3,}[ \t]*$""")
 
     /** From the ruler above [at] in [block] to the one below it, as (block, offset) pairs. */
     private fun part(blocks: List<Block>, block: Int, at: Int): Pair<Pair<Int, Int>, Pair<Int, Int>> {

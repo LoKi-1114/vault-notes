@@ -62,6 +62,8 @@ data class Note(
     val imageIds: List<String> = emptyList(),
     /** The web page this note's names and codes open (see [WebSites]), or null. Part of the secret content of a locked note. */
     val site: String? = null,
+    /** Names in this note open the note, or the part of a note, that is about them (see [Sections]). */
+    val sections: Boolean = false,
 ) {
     val plainText: String get() = blocks.filter { !it.isMedia }.joinToString("\n") { it.text }
 

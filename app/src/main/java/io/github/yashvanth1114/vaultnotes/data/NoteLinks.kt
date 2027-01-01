@@ -76,12 +76,14 @@ object NoteLinks {
     class Matcher(private val notes: List<Note>, haystack: (Note) -> Search.Haystack = Search::haystack) {
         private val hay by lazy { notes.map(haystack) }
         private val titles by lazy { hay.map { words(it.foldedTitle.text) } }
+        /** The parts of notes alone: titles are looked at first. */
+        private val sections by lazy { Sections.Index(notes.map { it.copy(title = "") }) }
         private val titleKeys by lazy { titles.map { NameSounds.key(it) } }
         private val bodySounds by lazy { hay.map { h -> words(h.foldedBody.text).toSet().mapTo(HashSet()) { NameSounds.sound(it) } } }
 
         /**
          * The note [name] belongs to, closest first: the notes called exactly that; called that in another word order or a
-         * spelling that sounds the same; with it in the title; with it in their text. More than one in the closest group =
+         * spelling that sounds the same; with a part about it ([Sections]); with it in the title; with it in their text. More than one in the closest group =
          * [Match.Ask]. Titles that only come close are never linked by themselves: [Match.Guess].
          */
         fun match(name: String): Match {
@@ -91,6 +93,7 @@ object NoteLinks {
             val same = notes.indices.filter { titleKeys[it] == key }
             // One word alone ("Shah" and "Saha") says too little to be sure.
             if (same.isNotEmpty()) return if (same.size > 1) Match.Ask else if (q.sequence.size == 1) Match.Guess else Match.One(refToTop(notes[same[0]]))
+            sections.full(q.sequence).let { if (it.isNotEmpty()) return it.singleOrNull()?.let { t -> Match.One(t.ref) } ?: Match.Ask }
             inTitle(name, q)?.let { return it }
             val size = q.sequence.size
             val part = if (size < 2) emptyList() else notes.indices.filter { NameSounds.find(key, size, titles[it]) >= 0 }
@@ -168,15 +171,21 @@ object NoteLinks {
         if (ref.nth == NoteRef.TOP) return null
         if (ref.line != null) {
             val q = parse(name)
+            // The same line can be there twice, in an overview and above the part about it: then the part.
+            val part = Sections.headings(blocks).firstOrNull { lineHash(it.line) == ref.line }
             blocks.forEachIndexed { i, b ->
                 var start = 0
                 for (line in b.text.split('\n')) {
-                    if (line.isNotBlank() && lineHash(line) == ref.line) {
+                    if (line.isNotBlank() && lineHash(line) == ref.line && (part == null || (part.block == i && part.start == start))) {
                         val r = q?.let { rangeIn(it, line) } ?: (0 until line.length)
                         return FindInNote.Hit(i, (start + r.first)..(start + r.last))
                     }
                     start += line.length + 1
                 }
+            }
+            // The line was changed: the part that is (still) about the name, else the same mention as before.
+            Sections.headings(blocks).filter { sameName(name, it.name) }.singleOrNull()?.let { h ->
+                return FindInNote.Hit(h.block, h.start until h.start + blocks[h.block].text.substring(h.start).substringBefore('\n').trimEnd().length)
             }
             places(name, blocks).getOrNull(ref.nth)?.let { return FindInNote.Hit(it.block, it.range) }
         }

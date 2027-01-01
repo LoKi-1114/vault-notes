@@ -85,12 +85,14 @@ object NoteCodec {
 
     /** Secret part of a locked (public) note: title and blocks. Older data was only the blocks array. */
     fun lockedPayload(note: Note): String =
-        JSONObject().put("v", 2).put("title", note.title).put("blocks", blocksArray(note.blocks)).put("site", note.site).toString()
+        JSONObject().put("v", 2).put("title", note.title).put("blocks", blocksArray(note.blocks)).put("site", note.site).put("sections", note.sections).toString()
 
-    /** Returns (title or null if the payload had none, blocks, web page for its names). */
-    fun fromLockedPayload(json: String): Triple<String?, List<Block>, String?> =
-        if (json.trimStart().startsWith("[")) Triple(null, blocksFromJson(json), null)
-        else JSONObject(json).let { Triple(it.optString("title"), blocksFrom(it.optJSONArray("blocks")), siteFrom(it)) }
+    /** Returns (title or null if the payload had none, blocks, what its names open). */
+    fun fromLockedPayload(json: String): Locked =
+        if (json.trimStart().startsWith("[")) Locked(null, blocksFromJson(json), null, false)
+        else JSONObject(json).let { Locked(it.optString("title"), blocksFrom(it.optJSONArray("blocks")), siteFrom(it), it.optBoolean("sections")) }
+
+    data class Locked(val title: String?, val blocks: List<Block>, val site: String?, val sections: Boolean)
 
     private fun siteFrom(o: JSONObject): String? = o.optString("site").ifEmpty { null }
 
@@ -101,6 +103,7 @@ object NoteCodec {
         .put("blocks", blocksArray(note.blocks))
         .put("color", note.color)
         .put("site", note.site)
+        .put("sections", note.sections)
         .apply { if (note.folder != null) put("folder", note.folder) }
         .toString()
 
@@ -112,6 +115,7 @@ object NoteCodec {
             color = o.optInt("color", 0),
             folder = if (o.has("folder")) o.getString("folder") else null,
             site = siteFrom(o),
+            sections = o.optBoolean("sections"),
         )
     }
 
@@ -125,6 +129,7 @@ object NoteCodec {
         .put("updated", note.updated)
         .put("locked", note.locked)
         .put("site", note.site)
+        .put("sections", note.sections)
         .apply {
             if (note.folder != null) put("folder", note.folder)
             if (note.reminder != null) put("reminder", note.reminder)
@@ -144,6 +149,7 @@ object NoteCodec {
             reminder = if (o.has("reminder")) o.getLong("reminder") else null,
             imageIds = blocks.filterIsInstance<Block.Image>().map { it.id },
             site = siteFrom(o),
+            sections = o.optBoolean("sections"),
         )
     }
 }

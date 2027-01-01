@@ -46,7 +46,8 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
                 deleted INTEGER,
                 reminder INTEGER,
                 images TEXT,
-                site TEXT)""",
+                site TEXT,
+                sections INTEGER NOT NULL DEFAULT 0)""",
         )
         db.execSQL("CREATE TABLE folders(name TEXT PRIMARY KEY, created INTEGER NOT NULL)")
     }
@@ -56,7 +57,10 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             db.execSQL("ALTER TABLE notes ADD COLUMN reminder INTEGER")
             db.execSQL("ALTER TABLE notes ADD COLUMN images TEXT")
         }
-        if (oldVersion < 3) db.execSQL("ALTER TABLE notes ADD COLUMN site TEXT")
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN site TEXT")
+            db.execSQL("ALTER TABLE notes ADD COLUMN sections INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun ids(s: String?) = s?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
@@ -79,6 +83,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
             reminder = c.longOrNull("reminder"),
             imageIds = ids(c.getString(c.getColumnIndexOrThrow("images"))),
             site = c.getString(c.getColumnIndexOrThrow("site")),
+            sections = c.getInt(c.getColumnIndexOrThrow("sections")) != 0,
         )
         val idx = c.getColumnIndex("cipher")
         val cipher = if (idx < 0 || c.isNull(idx)) null else c.getBlob(idx)
@@ -125,6 +130,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
                 put("body", NoteCodec.blocksToJson(note.blocks)); put("plain", note.plainText); put("site", note.site); putNull("cipher")
             }
             put("locked", if (note.locked) 1 else 0)
+            put("sections", if (note.sections && !note.locked) 1 else 0)
             put("color", note.color)
             put("pinned", if (note.pinned) 1 else 0)
             if (note.folder != null) put("folder", note.folder) else putNull("folder")
@@ -276,7 +282,7 @@ class PublicStore(context: Context) : SQLiteOpenHelper(context, "notes.db", null
     private companion object {
         val COLS_NO_CIPHER = arrayOf(
             "id", "title", "body", "locked", "color", "pinned", "folder", "created", "updated", "deleted",
-            "reminder", "images", "site",
+            "reminder", "images", "site", "sections",
         )
     }
 }

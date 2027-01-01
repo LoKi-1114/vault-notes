@@ -8,6 +8,8 @@ object Links {
         val start: Int, val end: Int, val text: String, val target: String, val isEmail: Boolean,
         /** For a name that leads to a web page: what the bar shows instead of [text], and under it where it leads. */
         val shown: String = text, val where: String? = null,
+        /** The notes (or parts of notes) a name leads to; [target] is empty when it leads to no web page. */
+        val notes: List<Sections.Target> = emptyList(),
     )
 
     private val email = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}""")

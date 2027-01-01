@@ -368,10 +368,20 @@ changed on top of it:
 - **Browser**: Settings → Web links (`system/WebOpen.kt`, `ui/WebDialogs.kt`). Chromium browsers refuse incognito tabs from other apps
   (`IntentHandler.isAllowedIncognitoIntent`) but take a one-time private page (ephemeral custom tab; Brave 1.104 declares it). Firefox:
   extra `private_browsing_mode`. If private isn't possible nothing is opened.
-- 192 JVM tests pass. NOT run on an emulator or phone yet: the private page in Brave, the dialogs, the update from 0.4.1 (DB v2 → v3).
+- **Names → their part of a note**: `Note.sections` (same dialog, `SiteDialog`), `data/Sections.kt`: parts between rulers, the first line
+  is the name; note titles count too. Index of the other notes in the space, built when the note opens (1.35 million characters: ~0.1 s
+  on the PC). Only names with a target are underlined, unless a web page is set as well; several targets = `ChooseNoteDialog`. "Link all
+  names" (`NoteLinks.Matcher`) prefers a part over a mention. With a web page set, hand-made note links show the bar too.
+- **Delete text in all notes** (list menu, normal and private apart): `data/TextWipe.kt`, `ui/WipeScreen.kt`, `vm.wipeText/undoWipe`. Exact
+  text, every place ticked and shown first; Undo until the screen is left; locked notes after "Include"; edit dates stay.
+- Dialogs with a text field that are tall need `Modifier.imePadding()` + `decorFitsSystemWindows = false`, or the keyboard hides Save.
+- 203 JVM tests pass. Emulator-tested: update from 0.4.1 (notes kept), 12,400-character note, sections, web page in private Brave (x86
+  build; secure window, empty history, Back returns), Chrome 133 refused, one linked word, delete + undo + untick, locked and private
+  notes. The arm64 Brave shows "Aw, Snap" on the x86 emulator only because it is translated there: look at it on the phone. NOT tested:
+  Firefox. Typing in that note with 220 names on: ~30 ms a frame instead of ~21 on the emulator.
 
 ## Pick up here
-000000000000000. 0.5.0 is a local commit on branch `names-to-web`, not pushed: emulator check first, then ask the user, then one push.
+000000000000000. 0.5.0 is a local commit on branch `names-to-web`, not pushed: ask the user, then one push and a release.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
     and about the 0.4.0 points below.
 0000000000000. 0.4.0 is on GitHub release v0.4.0; the local clone was deleted again (user's request, see Session 13 for setting it up).

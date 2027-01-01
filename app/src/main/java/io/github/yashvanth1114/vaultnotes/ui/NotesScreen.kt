@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.GridView
@@ -205,6 +206,11 @@ fun NotesScreen(vm: AppViewModel, vault: Boolean) {
                                 text = { Text("New folder") },
                                 leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
                                 onClick = { menu = false; newFolder = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete text in all notes") },
+                                leadingIcon = { Icon(Icons.Outlined.FindReplace, null) },
+                                onClick = { menu = false; vm.openWipe(vault) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Recently deleted") },
