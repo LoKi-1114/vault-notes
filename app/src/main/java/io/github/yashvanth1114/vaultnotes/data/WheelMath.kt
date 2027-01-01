@@ -12,11 +12,17 @@ object WheelMath {
     /** Whether [entries] are readable on a wheel. */
     fun fitsWheel(entries: List<String>): Boolean = entries.size <= 20 && entries.all { it.length <= 30 }
 
-    /** Names of [all] that [picked] doesn't have yet (case, accents and punctuation don't matter). */
+    /**
+     * Names of [all] that [picked] doesn't have yet (case, accents and punctuation don't matter). "Virat Kohli (Cricketer)"
+     * and "Virat Kohli" are the same one; "Pizza (small)" and "Pizza (large)" aren't.
+     */
     fun <T> left(all: List<T>, picked: List<String>, name: (T) -> String): List<T> {
         if (picked.isEmpty()) return all
-        val gone = picked.mapTo(HashSet()) { Search.fold(it).text.trim() }
-        return all.filter { Search.fold(name(it)).text.trim() !in gone }
+        fun key(s: String) = Search.fold(s).text.trim()
+        fun bare(s: String) = NameLists.shortName(s)?.let(::key)?.ifEmpty { null }
+        val gone = picked.mapTo(HashSet(), ::key)
+        val goneBare = picked.mapNotNullTo(HashSet(), ::bare)
+        return all.filter { name(it).let { n -> key(n) !in gone && key(n) !in goneBare && bare(n) !in gone } }
     }
 
     /**

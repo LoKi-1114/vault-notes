@@ -380,6 +380,10 @@ changed on top of it:
   notes. The arm64 Brave shows "Aw, Snap" on the x86 emulator only because it is translated there: look at it on the phone. NOT tested:
   Firefox. Typing in that note with 220 names on: ~30 ms a frame instead of ~21 on the emulator.
 
+## Session 17 (2027-01-01) — version 0.5.1 (code 19): names with a remark
+- "Virat Kohli (Cricketer)" = "Virat Kohli" for the picker's "Don't pick the same name twice" (`WheelMath.left`). `NameLists.shortName`
+  also cuts at "[", "{", " -", " = ", " / " and " | " (filter, links, parts). Picker and filter show names as before. JVM tests only.
+
 ## Pick up here
 000000000000000. 0.5.0 is on GitHub release v0.5.0; the local clone was deleted again (user's request, see Session 13 for setting it up). Ask how it goes on the phone: private page in the phone's own Brave, names opening their part of a note, "Delete text in all notes", typing in long notes with names on. Firefox is untested.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,

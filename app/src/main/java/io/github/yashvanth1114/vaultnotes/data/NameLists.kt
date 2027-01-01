@@ -191,7 +191,7 @@ object NameLists {
 
     /** "Virat Kohli - batsman", "Marta (Brazil)", "Pelé: striker" → the part before the remark; null when there is none. */
     fun shortName(name: String): String? {
-        val cut = listOf(" - ", " – ", " — ", ":", "(", ",").map { name.indexOf(it) }.filter { it > 0 }.minOrNull() ?: return null
+        val cut = listOf(" - ", " – ", " — ", " -", " = ", " / ", " | ", ":", "(", "[", "{", ",").map { name.indexOf(it) }.filter { it > 0 }.minOrNull() ?: return null
         return name.substring(0, cut).trim().ifEmpty { null }
     }
 }
