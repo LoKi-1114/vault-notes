@@ -381,7 +381,7 @@ changed on top of it:
   Firefox. Typing in that note with 220 names on: ~30 ms a frame instead of ~21 on the emulator.
 
 ## Pick up here
-000000000000000. 0.5.0 is a local commit on branch `names-to-web`, not pushed: ask the user, then one push and a release.
+000000000000000. 0.5.0 is on GitHub release v0.5.0; the local clone was deleted again (user's request, see Session 13 for setting it up). Ask how it goes on the phone: private page in the phone's own Brave, names opening their part of a note, "Delete text in all notes", typing in long notes with names on. Firefox is untested.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
     and about the 0.4.0 points below.
 0000000000000. 0.4.0 is on GitHub release v0.4.0; the local clone was deleted again (user's request, see Session 13 for setting it up).
