@@ -337,7 +337,15 @@ private class EditorState(note: Note) {
     fun load(list: List<Block>, focus: Int?, cursor: Int, cursorEnd: Int = cursor) =
         loadParts(TextParts.split(list, focus, cursor, cursorEnd))
 
+    /**
+     * Set for one [load]: the checklist item that gets the cursor takes over this block's field. Otherwise the field being
+     * typed in goes away, and the keyboard closes and opens again with every Enter, losing the letters typed meanwhile.
+     */
+    var keepField: UiBlock? = null
+
     private fun loadParts(at: TextParts.At) {
+        val keep = keepField?.takeIf { it.isCheck && it.hasFocus }
+        keepField = null
         val (list, focus, cursor, cursorEnd) = at
         val old = blocks.toList()
         blocks.clear()
@@ -354,7 +362,9 @@ private class EditorState(note: Note) {
                 }
                 is Block.Check -> {
                     val (s, e) = range(b.text)
-                    UiBlock(nextKey++, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), b.done, b.links)
+                    val key = if (i == focus && keep != null) keep.key else nextKey++
+                    UiBlock(key, b, TextFieldValue(ZW + b.text, TextRange(s + 1, e + 1)), b.done, b.links)
+                        .also { if (key == keep?.key) it.hasFocus = true }
                 }
                 is Block.Image, is Block.Wheel -> UiBlock(nextKey++, b, TextFieldValue(), false, emptyList())
             }
@@ -1046,8 +1056,7 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
                         l,
                         onNote = { l.notes.singleOrNull()?.let { openTarget(l, it) } ?: run { chooseNote = l } },
                         onOpen = {
-                            vm.externalActivity()
-                            when (WebOpen.open(ctx, l.target, prefs.browser, prefs.privateTabs)) {
+                            when (vm.openWeb(ctx, l.target)) {
                                 WebOpen.Result.OPENED -> Unit
                                 // The chosen browser is gone or can't open private pages any more: choose again, never open it openly.
                                 WebOpen.Result.NO_PRIVATE -> browserDialog = true
@@ -1325,6 +1334,16 @@ private fun Editor(vm: AppViewModel, session: EditorSession) {
         LinkDialog(vm, e.text, onPick = { ref, _ -> linkFor = null; setLink(e, ref); push(true) }, onDismiss = { linkFor = null })
     }
     if (browserDialog) BrowserDialog(vm) { browserDialog = false }
+    vm.refusedPage?.let { page ->
+        NotPrivateDialog(
+            vm,
+            onOpen = {
+                vm.refusedPage = null
+                if (vm.openWeb(ctx, page, sure = true) != WebOpen.Result.OPENED) browserDialog = true
+            },
+            onDismiss = { vm.refusedPage = null },
+        )
+    }
     chooseNote?.let { l ->
         ChooseNoteDialog(l.shown, l.notes, onPick = { chooseNote = null; openTarget(l, it) }, onDismiss = { chooseNote = null })
     }
@@ -1570,7 +1589,7 @@ private fun TextBlock(
         if (showHint && b.value.text.isEmpty()) {
             Text("Start writing…", style = style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f)))
         }
-        BasicTextField(
+        ListsGoOn { BasicTextField(
             b.value,
             onValueChange = { v ->
                 if (state.blocks.getOrNull(index) === b) onTextChanged(state, index, b, v)?.let { push(it) }
@@ -1597,7 +1616,7 @@ private fun TextBlock(
                     }
                 }
                 .tapPlacesCursor(state, b, onLink),
-        )
+        ) }
     }
 }
 
@@ -1845,6 +1864,7 @@ private fun onCheckChanged(state: EditorState, index: Int, b: UiBlock, v: TextFi
     }
     val text = v.text.substring(1)
     if ('\n' in text) {
+        state.keepField = b
         state.change(index) { l, i, _ -> BlockOps.checkTextChanged(l, i, text, v.selection.start - 1) }
         return true
     }

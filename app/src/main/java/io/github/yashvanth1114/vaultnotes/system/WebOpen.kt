@@ -1,5 +1,6 @@
 package io.github.yashvanth1114.vaultnotes.system
 
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
+import kotlinx.coroutines.delay
 
 /**
  * Opens web pages in the browser chosen in the settings, if wanted in a private window.
@@ -14,6 +16,10 @@ import android.os.Bundle
  * Browsers decide themselves what other apps may ask for. Chrome, Brave and their relatives ignore a wish for an
  * incognito tab, but open a one-time private page ("ephemeral custom tab": nothing kept, no cookies of the browser) on
  * top of this app. Firefox opens a real private tab. Browsers that can do neither are never used for private pages.
+ *
+ * Brave has a switch of its own, "Open external links in Brave". While it is off, Brave treats every page from another app
+ * as a normal one, private or not (BraveLaunchIntentDispatcher.isCustomTabIntent), and no app can see how it is set.
+ * So [cameAsAsked] looks afterwards whether the page really came up on top of this app.
  */
 object WebOpen {
 
@@ -32,6 +38,10 @@ object WebOpen {
     private val firefox = setOf("org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix")
     /** Browsers whose every page is private. */
     private val alwaysPrivate = setOf("org.mozilla.focus", "org.mozilla.klar")
+
+    private val brave = setOf("com.brave.browser", "com.brave.browser_beta", "com.brave.browser_nightly")
+
+    fun isBrave(id: String?) = id in brave
 
     private fun view(address: String) = Intent(Intent.ACTION_VIEW, Uri.parse(address))
 
@@ -53,6 +63,23 @@ object WebOpen {
                 Browser(app.packageName, pm.getApplicationLabel(app).toString(), runCatching { pm.getApplicationIcon(app) }.getOrNull(), privateOf(pm, app.packageName))
             }
             .sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * Right after [open] with private = true: false if [browser] opened the page in a normal window instead. A one-time
+     * page lies in this app's own task, a normal window doesn't. Unclear cases count as fine.
+     */
+    suspend fun cameAsAsked(ctx: Context, browser: String): Boolean {
+        if (privateOf(ctx.packageManager, browser) != Private.ONE_TIME_PAGE) return true
+        val am = ctx.getSystemService(ActivityManager::class.java)
+        var other = false
+        repeat(25) {
+            delay(200)
+            val top = runCatching { am.appTasks.firstOrNull()?.taskInfo?.topActivity }.getOrNull()
+            if (top != null && top.packageName == browser && "customtabs" in top.className) return true
+            other = top == null || top.packageName != ctx.packageName // e.g. the browser's welcome page
+        }
+        return other
     }
 
     /**

@@ -270,6 +270,34 @@ class ImageStoreTest {
     }
 }
 
+class ListCapitalsTest {
+    @Test fun aNewItemStartsWithACapital() {
+        for (s in listOf("1. milk\n2. ", "• milk\n• ", "  10. ", "a\n", "", "\u200B")) assertTrue(s, ListOps.startsItem(s))
+        val r = ListOps.afterEnter("1. milk\n", 8)!!
+        assertTrue(ListOps.startsItem(r.text.substring(0, r.cursor)))
+    }
+
+    @Test fun enterGoesOnWithTheList() {
+        assertEquals(ListOps.EnterStep("\n2. ", 0), ListOps.enterStep("a\n1. milk"))
+        assertEquals(ListOps.EnterStep("\n  10. ", 0), ListOps.enterStep("  9. milk"))
+        assertEquals(ListOps.EnterStep("\n• ", 0), ListOps.enterStep("\u200B• milk"))
+        assertNull(ListOps.enterStep("1. a\nmilk"))
+        assertNull(ListOps.enterStep("1. milk", cut = true))
+    }
+
+    @Test fun enterOnAnEmptyItemEndsTheList() {
+        assertEquals(ListOps.EnterStep("", 3), ListOps.enterStep("1. a\n2. "))
+        assertEquals(ListOps.EnterStep("", 2), ListOps.enterStep("\u200B• "))
+        // The keyboard has just written the item's text, in the same go.
+        assertEquals(ListOps.EnterStep("\n3. ", 0), ListOps.enterStep("1. a\n2. ", more = true))
+    }
+
+    @Test fun insideAnItemItDoesNot() {
+        for (s in listOf("1. milk\n2. b", "• milk ", "milk 2. ", "\u200Bmilk ")) assertFalse(s, ListOps.startsItem(s))
+        assertFalse(ListOps.startsItem("2. ", cut = true)) // the line's beginning is not known
+    }
+}
+
 class Formats2Test {
     @Test fun htmlStylesAndPictures() {
         val n = Note(blocks = listOf(Text("ab cd", listOf(Span(0, 2, BOLD), Span(3, 5, Style.HIGHLIGHT))), Image("i", 1, 1)))

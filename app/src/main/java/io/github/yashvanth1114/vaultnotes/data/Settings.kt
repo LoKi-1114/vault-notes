@@ -40,6 +40,8 @@ data class Prefs(
     val browser: String? = null,
     /** Open them in a private (incognito) window of [browser]. */
     val privateTabs: Boolean = false,
+    /** The browser that opened a private page in a normal window last time: ask before the next one. */
+    val privateRefused: String? = null,
 )
 
 class Settings(context: Context) {
@@ -60,6 +62,7 @@ class Settings(context: Context) {
         hideLockedTitles = sp.getBoolean("hideLockedTitles", false),
         browser = sp.getString("browser", null),
         privateTabs = sp.getBoolean("privateTabs", false),
+        privateRefused = sp.getString("privateRefused", null),
         )
     }
 
@@ -75,6 +78,7 @@ class Settings(context: Context) {
             .putBoolean("hideLockedTitles", p.hideLockedTitles)
             .putString("browser", p.browser)
             .putBoolean("privateTabs", p.privateTabs)
+            .putString("privateRefused", p.privateRefused)
             .apply()
         state.value = p
     }

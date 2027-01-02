@@ -231,6 +231,34 @@ object ListOps {
         return null
     }
 
+    /** What Enter does in a list: put in [insert] (line break and next marker), or take [delete] characters (the marker) away. */
+    data class EnterStep(val insert: String, val delete: Int)
+
+    /**
+     * Enter with [before] in front of the cursor; null = not a list line. [cut] = [before] is not the whole text.
+     * [more] = the item got text that [before] doesn't show yet, so it isn't empty.
+     */
+    fun enterStep(before: CharSequence, cut: Boolean = false, more: Boolean = false): EnterStep? {
+        val at = before.lastIndexOf(NL)
+        if (at < 0 && cut) return null
+        val line = before.substring(at + 1).removePrefix("\u200B")
+        val text = (if (more) line + "x" else line) + NL
+        val r = afterEnter(text, text.length) ?: return null
+        return if (r.cursor > text.length) EnterStep(NL + r.text.substring(text.length), 0) else EnterStep("", line.length)
+    }
+
+    private val itemStart = Regex("\\s*(?:• |\\d+\\. )?")
+
+    /**
+     * Does a list item (or a line) start right after [before], the text in front of the cursor? Then the next letter is a
+     * capital. An invisible character in front of a checklist item doesn't count. [cut] = [before] is not the whole text.
+     */
+    fun startsItem(before: CharSequence, cut: Boolean = false): Boolean {
+        val at = before.lastIndexOf(NL)
+        if (at < 0 && cut) return false
+        return itemStart.matches(before.substring(at + 1).removePrefix("\u200B"))
+    }
+
     private fun insertAt(text: String, at: Int, s: String) = Result(text.substring(0, at) + s + text.substring(at), at + s.length)
 
     /** Empty item + Enter: remove the marker and the new line break. */

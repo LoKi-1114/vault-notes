@@ -1,5 +1,6 @@
 package io.github.yashvanth1114.vaultnotes.ui
 
+import android.content.Context
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -50,6 +51,7 @@ import io.github.yashvanth1114.vaultnotes.share.Exporter
 import io.github.yashvanth1114.vaultnotes.share.ShareFormat
 import io.github.yashvanth1114.vaultnotes.system.NotesWidget
 import io.github.yashvanth1114.vaultnotes.system.Reminders
+import io.github.yashvanth1114.vaultnotes.system.WebOpen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -1661,6 +1663,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onForeground() {
         lockJob?.cancel()
         sharing = false
+    }
+
+    /** A private page that the browser opened in a normal window, or would: the editor asks what to do. */
+    var refusedPage by mutableStateOf<String?>(null)
+
+    /**
+     * Opens a web page (or e-mail address) as the settings say. After a private page came up in a normal window, the next
+     * one waits until the user has read why ([sure]).
+     */
+    fun openWeb(ctx: Context, address: String, sure: Boolean = false): WebOpen.Result {
+        val p = prefs.value
+        val id = p.browser
+        val private = id != null && p.privateTabs && address.startsWith("http", true)
+        if (private && !sure && p.privateRefused == id) {
+            refusedPage = address
+            return WebOpen.Result.OPENED
+        }
+        externalActivity()
+        val r = WebOpen.open(ctx, address, id, p.privateTabs)
+        if (private && r == WebOpen.Result.OPENED) viewModelScope.launch {
+            val fine = WebOpen.cameAsAsked(app, id)
+            updatePrefs { it.copy(privateRefused = if (fine) null else id) }
+            if (!fine) refusedPage = address
+        }
+        return r
     }
 
     /** The system picker / camera is about to cover the app: don't lock for that. */

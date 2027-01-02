@@ -65,6 +65,28 @@ fun browserLabel(prefs: Prefs): String {
     return if (prefs.privateTabs) "$name, private window" else name
 }
 
+private const val BRAVE_SWITCH = "This needs a switch in Brave to be on: Settings → Brave Shields & privacy → " +
+    "“Open external links in Brave”. While it is off, Brave opens every link in a normal window."
+
+/** The browser opened a private page in a normal window: says why, and opens it again only when asked. */
+@Composable
+fun NotPrivateDialog(vm: AppViewModel, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val prefs by vm.prefs.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Not opened privately") },
+        text = {
+            Text(
+                "The browser opened the last private page in a normal window, so it may be in its history.\n\n" +
+                    if (WebOpen.isBrave(prefs.browser)) BRAVE_SWITCH + "\n\nTurn it on first, then try again."
+                    else "Look in the browser's settings for links from other apps, or choose another browser in Settings → Web links.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onOpen) { Text("Try again") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 /** Chooses the browser for web links, and whether they open in a private window. */
 @Composable
 fun BrowserDialog(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -120,7 +142,8 @@ fun BrowserDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                 WebOpen.Private.TAB -> "Pages open in a private tab."
                                 WebOpen.Private.ONE_TIME_PAGE ->
                                     "Pages open in a one-time private window over your note. Nothing stays in the history, " +
-                                        "and you aren't signed in. Back closes it."
+                                        "and you aren't signed in. Back closes it." +
+                                        if (WebOpen.isBrave(chosen.id)) "\n\n" + BRAVE_SWITCH else ""
                                 WebOpen.Private.NO -> "${chosen.name} doesn't let other apps open private pages."
                             },
                             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,

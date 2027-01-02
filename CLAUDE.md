@@ -384,7 +384,22 @@ changed on top of it:
 - "Virat Kohli (Cricketer)" = "Virat Kohli" for the picker's "Don't pick the same name twice" (`WheelMath.left`). `NameLists.shortName`
   also cuts at "[", "{", " -", " = ", " / " and " | " (filter, links, parts). Picker and filter show names as before. JVM tests only.
 
+## Session 18 (2027-01-02) — version 0.5.2 (code 20): private links in Brave, Enter in lists
+- **Brave opened private links normally** (reproduced): Brave's switch "Open external links in Brave" (Settings → Brave Shields &
+  privacy) off = it drops every custom tab request (`BraveLaunchIntentDispatcher.isCustomTabIntent`); apps can't read or get around it.
+  `WebOpen.cameAsAsked` looks afterwards whether the page lies in our own task; if not, `Prefs.privateRefused` + `NotPrivateDialog`, and
+  the next private link waits for "Try again". The browser dialog names the switch.
+- **Enter in lists** (reproduced with fast typing: lost first letter, lost number): "2. " was added in onValueChange, so a letter that
+  came before the next frame overwrote it, and Compose restarted the keyboard. Now `ui/ListKeyboard.kt` (`InterceptPlatformTextInput`)
+  commits "\n2. " itself (`ListOps.enterStep`); `afterEnter` is only left for real Enter keys. It also reports capitals after "• " and in
+  checklists. Never change a field's text in onValueChange if it can be done there.
+- **Checklist**: Enter closed and reopened the keyboard, as every field was rebuilt. The new item takes over the focused field
+  (`EditorState.keepField`). Ending a checklist (Enter on an empty item) still does that.
+- All JVM tests pass; emulator-tested with Gboard (numbers, bullets, checklist, 250 and 320 lines) and Brave Nightly x64 (switch on, off,
+  on). Typing by `input tap` on Gboard's keys; `input text` bypasses the keyboard. NOT tested on a phone.
+
 ## Pick up here
+00000000000000000. 0.5.2 is on GitHub release v0.5.2. Ask: was the switch off in the phone's Brave, do lists and checklists type well now? Then the 0.5.0 points below.
 0000000000000000. 0.5.1 is on GitHub release v0.5.1 (local clone deleted again, user's request). Ask about it together with the 0.5.0 points below.
 000000000000000. 0.5.0 is on GitHub release v0.5.0; the local clone was deleted again (user's request, see Session 13 for setting it up). Ask how it goes on the phone: private page in the phone's own Brave, names opening their part of a note, "Delete text in all notes", typing in long notes with names on. Firefox is untested.
 00000000000000. 0.4.1 is on GitHub release v0.4.1 (local clone deleted again, user's request). Ask how Exclude feels on the phone,
